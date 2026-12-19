@@ -2,6 +2,7 @@ package com.suisuisui.launcherx
 
 import android.content.Context
 import android.content.res.AssetManager
+import android.os.StatFs
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
@@ -68,6 +69,18 @@ object RuntimeProvisioner {
         }
         if (Files.isSymbolicLink(parent.toPath()) || !parent.isDirectory) {
             throw InstallException("Direktori Engine tidak aman.")
+        }
+
+        val bundledManifest = readBundledManifest(context.assets)
+        val requiredFreeBytes = EXPECTED_ARCHIVE_BYTES +
+            bundledManifest.expandedSizeBytes + 128L * 1024 * 1024
+        val availableBytes = StatFs(parent.absolutePath).availableBytes
+        if (availableBytes < requiredFreeBytes) {
+            throw InstallException(
+                "Ruang penyimpanan tidak cukup untuk Engine Runtime. " +
+                    "Dibutuhkan sekitar ${requiredFreeBytes / (1024 * 1024)} MiB; " +
+                    "tersedia ${availableBytes / (1024 * 1024)} MiB."
+            )
         }
 
         val destination = File(parent, DESTINATION_NAME)
@@ -164,6 +177,35 @@ object RuntimeProvisioner {
             validateInstalled(candidate, EXPECTED_ARCHIVE_SHA256).runtime
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private data class BundledManifest(
+        val expandedSizeBytes: Long
+    )
+
+    private fun readBundledManifest(assets: AssetManager): BundledManifest {
+        return try {
+            val manifest = assets.open("engine/manifest.json").bufferedReader().use {
+                JSONObject(it.readText())
+            }
+            if (manifest.optInt("schema", -1) != 1 ||
+                manifest.optString("archive") != ARCHIVE_NAME ||
+                manifest.optString("engine_version") != EXPECTED_ENGINE_VERSION ||
+                manifest.optLong("size_bytes", -1L) != EXPECTED_ARCHIVE_BYTES ||
+                !manifest.optString("sha256").equals(EXPECTED_ARCHIVE_SHA256, ignoreCase = true)) {
+                throw InstallException("Manifest Engine Runtime di APK tidak cocok dengan versi yang dipatok.")
+            }
+            val expanded = manifest.optLong("expanded_size_bytes", -1L)
+            val entries = manifest.optLong("entry_count", -1L)
+            if (expanded <= 0L || expanded > MAX_EXPANDED || entries <= 0L || entries > MAX_MEMBERS) {
+                throw InstallException("Metadata ukuran ekstraksi Engine Runtime tidak valid.")
+            }
+            BundledManifest(expanded)
+        } catch (error: InstallException) {
+            throw error
+        } catch (error: Exception) {
+            throw InstallException("Manifest Engine Runtime bawaan APK tidak dapat dibaca.", error)
         }
     }
 
