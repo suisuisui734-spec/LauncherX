@@ -55,10 +55,11 @@ object X11DisplayProbe {
                 // and no authorization data. No game data is sent.
                 val request = byteArrayOf(
                     'l'.code.toByte(),
-                    11, 0,
-                    0, 0,
-                    0, 0,
-                    0, 0, 0, 0, 0
+                    0, // pad
+                    11, 0, // protocol major/minor
+                    0, 0, // authorization protocol name length
+                    0, 0, // authorization data length
+                    0, 0 // padding
                 )
                 socket.getOutputStream().apply {
                     write(request)
