@@ -1,181 +1,512 @@
 package com.suisuisui.launcherx
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.Gravity
-import android.widget.Button
+import android.view.View
+import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
+    private enum class Page { GAMES, RUNTIME, SETTINGS }
+    private data class GameEntry(val uri: String, val name: String)
+
     private val prefs by lazy { getSharedPreferences("launcherx", MODE_PRIVATE) }
-    private lateinit var folderStatus: TextView
-    private val chooseGameFolder = 4101
-    private lateinit var runtimeStatus: TextView
-    private lateinit var installButton: Button
-    private lateinit var engineStatus: TextView
-    private lateinit var engineInstallButton: Button
-    private lateinit var setupStatus: TextView
-    private lateinit var setupButton: Button
+    private var page = Page.GAMES
     private var installCancellation: AtomicBoolean? = null
-    private var runtimeInstallCancellation: AtomicBoolean? = null
-    private var setupCancellation: AtomicBoolean? = null
+    private var pendingProgressText = "Siap memasang paket offline."
+    private var pendingProgressPercent: Int? = null
+
+    private lateinit var pageContent: LinearLayout
+    private lateinit var navGames: TextView
+    private lateinit var navRuntime: TextView
+    private lateinit var navSettings: TextView
+
+    private var runtimeStatus: TextView? = null
+    private var imageFsStatus: TextView? = null
+    private var setupStatus: TextView? = null
+    private var installStatus: TextView? = null
+    private var installProgress: ProgressBar? = null
+    private var installButton: TextView? = null
+
+    private val chooseGameFile = 4101
+    private val chooseGameFolder = 4102
+
+    companion object {
+        private const val BG = 0xFF0A1020.toInt()
+        private const val SURFACE = 0xFF141F35.toInt()
+        private const val SURFACE_ALT = 0xFF1B2A46.toInt()
+        private const val BORDER = 0xFF2B3B5C.toInt()
+        private const val TEXT = 0xFFF4F7FF.toInt()
+        private const val MUTED = 0xFFA6B5D0.toInt()
+        private const val BLUE = 0xFF7EA6FF.toInt()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(11, 16, 32)
-        window.navigationBarColor = Color.rgb(11, 16, 32)
-        render()
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        applyKeepScreenOn()
+        renderShell()
+        showPage(Page.GAMES)
     }
 
-    private fun render() {
-        val page = LinearLayout(this).apply {
+    override fun onResume() {
+        super.onResume()
+        applyKeepScreenOn()
+    }
+
+    private fun renderShell() {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(28), dp(22), dp(24))
-            setBackgroundColor(Color.rgb(11, 16, 32))
+            setBackgroundColor(BG)
         }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(18), dp(22), dp(14))
+        }
+        val headerLine = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headerLine.addView(text("LAUNCHERX", 12, BLUE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        headerLine.addView(text("ARM64  •  MALI", 10, MUTED, true).apply {
+            background = rounded(SURFACE_ALT, dp(20))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        })
+        header.addView(headerLine)
+        header.addView(text("PC gaming,\non Android.", 29, TEXT, true).apply {
+            setPadding(0, dp(13), 0, dp(3))
+        })
+        header.addView(text("Library game dan runtime dalam satu aplikasi.", 13, MUTED, false))
+        root.addView(header)
+
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            addView(page)
+            clipToPadding = false
         }
+        pageContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(4), dp(18), dp(20))
+        }
+        scroll.addView(pageContent)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        page.addView(label("LAUNCHER X  /  ANDROID", 12, Color.rgb(125, 160, 255), true))
-        page.addView(label("PC games.\nOn Android.", 34, Color.WHITE, true).apply {
-            setPadding(0, dp(18), 0, dp(8))
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(10), dp(9), dp(10), dp(12))
+            background = rounded(SURFACE, dp(22)).apply { setStroke(dp(1), BORDER) }
+        }
+        navGames = navItem("▦", "Games", Page.GAMES)
+        navRuntime = navItem("◈", "Runtime", Page.RUNTIME)
+        navSettings = navItem("⚙", "Settings", Page.SETTINGS)
+        nav.addView(navGames, LinearLayout.LayoutParams(0, dp(56), 1f))
+        nav.addView(navRuntime, LinearLayout.LayoutParams(0, dp(56), 1f))
+        nav.addView(navSettings, LinearLayout.LayoutParams(0, dp(56), 1f))
+        root.addView(nav, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(14), dp(4), dp(14), dp(8))
         })
-        page.addView(label("ARM64 runtime host • Mali-first device policy", 14, Color.rgb(166, 178, 202), false))
+        setContentView(root)
+    }
 
-        val engineCard = card()
-        engineCard.addView(label("ENGINE RUNTIME", 11, Color.rgb(125, 160, 255), true))
-        engineStatus = label(engineRuntimeStateLabel(), 20, Color.WHITE, true).apply {
-            setPadding(0, dp(8), 0, dp(4))
+    private fun navItem(symbol: String, title: String, target: Page) =
+        TextView(this).apply {
+            text = symbol + "\n" + title
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setOnClickListener { showPage(target) }
         }
-        engineCard.addView(engineStatus)
-        engineCard.addView(label(
-            "Paket Engine ARM64 + Box64 + Proton diunduh terpisah dari GitHub Release dan diverifikasi dengan SHA-256 sebelum dipasang.",
-            13, Color.rgb(183, 192, 211), false
-        ))
-        engineInstallButton = Button(this).apply {
-            text = if (RuntimeProvisioner.installedRuntime(this@MainActivity) != null) "Engine Runtime sudah terpasang" else "Pasang Engine Runtime (~78 MiB)"
-            isAllCaps = false
-            isEnabled = RuntimeProvisioner.installedRuntime(this@MainActivity) == null
-            setOnClickListener { startRuntimeInstall() }
-        }
-        engineCard.addView(engineInstallButton, marginParams(12))
-        page.addView(engineCard, marginParams(24))
 
-        val runtimeCard = card()
-        runtimeCard.addView(label("BIONIC IMAGEFS", 11, Color.rgb(125, 160, 255), true))
-        runtimeStatus = label(runtimeStateLabel(), 21, Color.WHITE, true).apply {
-            setPadding(0, dp(8), 0, dp(4))
+    private fun showPage(next: Page) {
+        page = next
+        pageContent.removeAllViews()
+        runtimeStatus = null
+        imageFsStatus = null
+        setupStatus = null
+        installStatus = null
+        installProgress = null
+        installButton = null
+        styleNav(navGames, next == Page.GAMES)
+        styleNav(navRuntime, next == Page.RUNTIME)
+        styleNav(navSettings, next == Page.SETTINGS)
+        when (next) {
+            Page.GAMES -> renderGamesPage()
+            Page.RUNTIME -> renderRuntimePage()
+            Page.SETTINGS -> renderSettingsPage()
         }
-        runtimeCard.addView(runtimeStatus)
-        runtimeCard.addView(label(
-            "ImageFS Bionic sudah dibundel di dalam APK. Saat pertama kali dipasang, arsip diekstrak ke penyimpanan privat aplikasi.",
-            13, Color.rgb(183, 192, 211), false
-        ))
-        installButton = Button(this).apply {
-            text = if (imageFsReady()) "ImageFS sudah terpasang" else "Ekstrak ImageFS bawaan APK"
-            isAllCaps = false
-            isEnabled = !imageFsReady()
-            setOnClickListener { startImageFsInstall() }
-        }
-        runtimeCard.addView(installButton, marginParams(12))
-        page.addView(runtimeCard, marginParams(26))
+    }
 
-        val setupCard = card()
-        setupCard.addView(label("ENGINE SETUP", 11, Color.rgb(125, 160, 255), true))
-        setupStatus = label(engineSetupStateLabel(), 18, Color.WHITE, true).apply {
-            setPadding(0, dp(8), 0, dp(4))
-        }
-        setupCard.addView(setupStatus)
-        setupCard.addView(label(
-            "Memasang file overlay terverifikasi ke ImageFS dan menyalin template prefix Wine ke area data yang dapat ditulis. Tidak menjalankan shell eksternal.",
-            13, Color.rgb(183, 192, 211), false
-        ))
-        setupButton = Button(this).apply {
-            text = if (engineSetupReady()) "Engine siap untuk tahap integrasi host" else "Siapkan Engine + Prefix"
-            isAllCaps = false
-            isEnabled = !engineSetupReady() && RuntimeProvisioner.installedRuntime(this@MainActivity) != null && imageFsReady()
-            setOnClickListener { startEngineSetup() }
-        }
-        setupCard.addView(setupButton, marginParams(12))
-        page.addView(setupCard, marginParams(16))
+    private fun styleNav(view: TextView, selected: Boolean) {
+        view.setTextColor(if (selected) BLUE else MUTED)
+        view.background = rounded(if (selected) SURFACE_ALT else Color.TRANSPARENT, dp(15))
+        view.setTypeface(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
+    }
 
-        val gameCard = card()
-        gameCard.addView(label("FOLDER GAME", 11, Color.rgb(125, 160, 255), true))
-        folderStatus = label(savedFolderLabel(), 14, Color.WHITE, false).apply {
-            setPadding(0, dp(10), 0, dp(12))
+    private fun renderGamesPage() {
+        pageContent.addView(sectionHeading("GAME LIBRARY", "Game yang kamu tambahkan akan muncul di sini."))
+        val games = loadGames()
+        val summary = card()
+        val summaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        gameCard.addView(folderStatus)
-        val chooseButton = Button(this).apply {
-            text = "Pilih folder game"
-            isAllCaps = false
-            setOnClickListener {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val summaryText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        summaryText.addView(text(games.size.toString() + " game tersimpan", 19, TEXT, true))
+        summaryText.addView(text("Windows executable (.exe)", 12, MUTED, false).apply {
+            setPadding(0, dp(3), 0, 0)
+        })
+        summaryRow.addView(summaryText, LinearLayout.LayoutParams(0, -2, 1f))
+        summaryRow.addView(actionButton("+ Add game", true) { openGamePicker() })
+        summary.addView(summaryRow)
+        pageContent.addView(summary, margin(0, 0, 0, 14))
+
+        if (games.isEmpty()) {
+            val empty = card()
+            empty.gravity = Gravity.CENTER_HORIZONTAL
+            empty.setPadding(dp(24), dp(28), dp(24), dp(28))
+            empty.addView(text("▧", 34, BLUE, true).apply { gravity = Gravity.CENTER })
+            empty.addView(text("Library masih kosong", 18, TEXT, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, dp(6))
+            })
+            empty.addView(text(
+                "Tambahkan file .exe dari folder game PC kamu. File game tetap berada di penyimpanan yang kamu pilih.",
+                13, MUTED, false
+            ).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER })
+            empty.addView(actionButton("Pilih file game", true) { openGamePicker() }, margin(18))
+            pageContent.addView(empty)
+        } else {
+            games.forEachIndexed { index, game ->
+                val gameCard = card()
+                val titleRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
-                startActivityForResult(intent, chooseGameFolder)
+                val titleColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                titleColumn.addView(text(game.name, 16, TEXT, true))
+                titleColumn.addView(text("WINDOWS PC GAME", 10, BLUE, true).apply {
+                    setPadding(0, dp(5), 0, 0)
+                })
+                titleRow.addView(titleColumn, LinearLayout.LayoutParams(0, -2, 1f))
+                titleRow.addView(text("EXE", 10, MUTED, true).apply {
+                    background = rounded(SURFACE_ALT, dp(8))
+                    setPadding(dp(8), dp(5), dp(8), dp(5))
+                })
+                gameCard.addView(titleRow)
+                gameCard.addView(text(game.uri, 10, MUTED, false).apply {
+                    maxLines = 2
+                    setPadding(0, dp(10), 0, dp(12))
+                })
+                val actionRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                actionRow.addView(actionButton("▶  Play", true) { handlePlay(game) },
+                    LinearLayout.LayoutParams(0, dp(46), 1f))
+                actionRow.addView(actionButton("Remove", false) { confirmRemoveGame(game) },
+                    LinearLayout.LayoutParams(dp(104), dp(46)).apply { leftMargin = dp(8) })
+                gameCard.addView(actionRow)
+                pageContent.addView(gameCard, margin(if (index == 0) 0 else 12))
             }
         }
-        gameCard.addView(chooseButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+
+        val note = card()
+        note.addView(text("STATUS", 10, BLUE, true))
+        val ready = EngineSetupProvisioner.isReady(this)
+        note.addView(text(
+            if (ready) "Runtime dan prefix siap. Host display/input masih menjadi prasyarat Play."
+            else "Pasang paket Engine dari tab Runtime sebelum mencoba menjalankan game.",
+            13, MUTED, false
+        ).apply { setPadding(0, dp(7), 0, 0) })
+        pageContent.addView(note, margin(16))
+    }
+
+    private fun renderRuntimePage() {
+        pageContent.addView(sectionHeading("RUNTIME MANAGER", "Semua komponen utama disimpan di dalam APK."))
+        val engineCard = card()
+        engineCard.addView(text("ENGINE RUNTIME", 10, BLUE, true))
+        runtimeStatus = text(runtimeStateLabel(), 18, TEXT, true).apply {
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        engineCard.addView(runtimeStatus)
+        engineCard.addView(text(
+            "Box64 + Proton/Wine + overlay + template prefix. Tidak perlu download runtime setelah aplikasi dipasang.",
+            12, MUTED, false
         ))
-        page.addView(gameCard, marginParams(16))
+        pageContent.addView(engineCard, margin(0, 0, 0, 12))
 
-        val launchButton = Button(this).apply {
-            text = "Runtime belum siap"
-            isAllCaps = false
-            isEnabled = false
+        val imageCard = card()
+        imageCard.addView(text("BIONIC IMAGEFS", 10, BLUE, true))
+        imageFsStatus = text(imageFsStateLabel(), 18, TEXT, true).apply {
+            setPadding(0, dp(8), 0, dp(4))
         }
-        page.addView(launchButton, marginParams(18))
-        page.addView(label(
-            "Tahap berikutnya: pemasangan runtime terverifikasi, ImageFS native, display, input, audio, dan pemeriksaan Vulkan. Tombol mulai game akan aktif setelah seluruh prasyarat nyata tersedia.",
-            12, Color.rgb(145, 157, 180), false
-        ).apply { setPadding(2, dp(22), 2, 0) })
-        setContentView(scroll)
+        imageCard.addView(imageFsStatus)
+        imageCard.addView(text(
+            "Bionic base dan extras dibundel dalam APK, diekstrak ke penyimpanan privat aplikasi saat instalasi pertama.",
+            12, MUTED, false
+        ))
+        pageContent.addView(imageCard, margin(0, 0, 0, 12))
+
+        val setupCard = card()
+        setupCard.addView(text("OVERLAY + WINE PREFIX", 10, BLUE, true))
+        setupStatus = text(
+            if (EngineSetupProvisioner.isReady(this)) "Siap" else "Belum disiapkan",
+            18, TEXT, true
+        ).apply { setPadding(0, dp(8), 0, dp(4)) }
+        setupCard.addView(setupStatus)
+        setupCard.addView(text(
+            "Memasang Box64 ke ImageFS, menautkan Proton, dan menyiapkan prefix Wine yang dapat ditulis.",
+            12, MUTED, false
+        ))
+        pageContent.addView(setupCard, margin(0, 0, 0, 14))
+
+        val installCard = card()
+        installCard.addView(text("ONE-TAP SETUP", 10, BLUE, true))
+        installCard.addView(text("Install / Repair Engine", 20, TEXT, true).apply {
+            setPadding(0, dp(7), 0, dp(5))
+        })
+        installCard.addView(text(
+            "Satu alur untuk Engine Runtime, ImageFS, overlay, dan prefix. Proses memakai arsip bawaan APK dan bisa dibatalkan.",
+            12, MUTED, false
+        ))
+        installStatus = text(pendingProgressText, 12, MUTED, false).apply {
+            setPadding(0, dp(12), 0, dp(7))
+        }
+        installCard.addView(installStatus)
+        installProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = pendingProgressPercent ?: 0
+            isIndeterminate = pendingProgressPercent == null && installCancellation != null
+        }
+        installCard.addView(installProgress, LinearLayout.LayoutParams(-1, dp(7)))
+        installButton = actionButton(
+            if (installCancellation == null) "Install / Repair semua komponen" else "Batalkan instalasi",
+            true
+        ) { startBundleInstall() }
+        installCard.addView(installButton, margin(15))
+        if (installCancellation != null) installButton?.text = "Batalkan instalasi"
+        pageContent.addView(installCard)
+
+        val safety = card()
+        safety.addView(text("INTEGRITY", 10, BLUE, true))
+        safety.addView(text(
+            "Engine Runtime diverifikasi dengan SHA-256 yang dipatok. Arsip ImageFS diverifikasi terhadap manifest internal; upstream tidak menerbitkan checksum independen untuk ImageFS.",
+            12, MUTED, false
+        ).apply { setPadding(0, dp(7), 0, 0) })
+        pageContent.addView(safety, margin(14))
     }
 
-    @Deprecated("Deprecated by Android, retained for broad API compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != chooseGameFolder || resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        try {
-            contentResolver.takePersistableUriPermission(uri, flags)
-            prefs.edit().putString("game_tree_uri", uri.toString()).apply()
-            folderStatus.text = uri.lastPathSegment ?: "Folder game dipilih"
-        } catch (_: SecurityException) {
-            folderStatus.text = "Izin folder tidak dapat disimpan"
+    private fun renderSettingsPage() {
+        pageContent.addView(sectionHeading("SETTINGS", "Preferensi launcher dan diagnosa perangkat."))
+        val displayCard = card()
+        displayCard.addView(text("DISPLAY", 10, BLUE, true))
+        displayCard.addView(Switch(this).apply {
+            text = "Keep screen on"
+            textSize = 14f
+            setTextColor(TEXT)
+            isChecked = prefs.getBoolean("keep_screen_on", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("keep_screen_on", checked).apply()
+                applyKeepScreenOn()
+            }
+        }, margin(8))
+        displayCard.addView(text(
+            "Mencegah layar mati otomatis saat launcher digunakan. Tidak mengubah resolusi atau FPS game.",
+            11, MUTED, false
+        ))
+        pageContent.addView(displayCard, margin(0, 0, 0, 12))
+
+        val libraryCard = card()
+        libraryCard.addView(text("GAME LIBRARY", 10, BLUE, true))
+        libraryCard.addView(text(savedFolderLabel(), 14, TEXT, true).apply {
+            setPadding(0, dp(8), 0, dp(9))
+        })
+        libraryCard.addView(actionButton("Pilih folder game", false) { openGameFolderPicker() })
+        libraryCard.addView(Switch(this).apply {
+            text = "Confirm before removing games"
+            textSize = 13f
+            setTextColor(TEXT)
+            isChecked = prefs.getBoolean("confirm_remove_game", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("confirm_remove_game", checked).apply()
+            }
+        }, margin(10))
+        pageContent.addView(libraryCard, margin(0, 0, 0, 12))
+
+        val graphicsCard = card()
+        graphicsCard.addView(text("GRAPHICS POLICY", 10, BLUE, true))
+        graphicsCard.addView(text("Mali system driver • Turnip disabled", 16, TEXT, true).apply {
+            setPadding(0, dp(8), 0, dp(5))
+        })
+        graphicsCard.addView(text(
+            "LauncherX menggunakan driver vendor Android. DXVK/VKD3D hanya boleh aktif setelah host Vulkan diuji. Graphics bridge belum terintegrasi.",
+            12, MUTED, false
+        ))
+        pageContent.addView(graphicsCard, margin(0, 0, 0, 12))
+
+        val diagnosticsCard = card()
+        diagnosticsCard.addView(text("DIAGNOSTICS", 10, BLUE, true))
+        diagnosticsCard.addView(Switch(this).apply {
+            text = "Detailed installation progress"
+            textSize = 13f
+            setTextColor(TEXT)
+            isChecked = prefs.getBoolean("detailed_progress", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("detailed_progress", checked).apply()
+            }
+        }, margin(8))
+        diagnosticsCard.addView(text(
+            "Menampilkan jumlah file dan byte yang sudah diproses selama instalasi.",
+            11, MUTED, false
+        ))
+        diagnosticsCard.addView(actionButton("Buka Runtime Manager", false) {
+            showPage(Page.RUNTIME)
+        }, margin(12))
+        pageContent.addView(diagnosticsCard, margin(0, 0, 0, 12))
+
+        pageContent.addView(text(
+            "LauncherX 0.1.0  •  Engine Runtime 0.4.0  •  ARM64 / Mali",
+            10, MUTED, false
+        ).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(8)) })
+    }
+
+    private fun sectionHeading(kicker: String, description: String): View {
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(text(kicker, 10, BLUE, true))
+        val title = when (kicker) {
+            "GAME LIBRARY" -> "Your games"
+            "RUNTIME MANAGER" -> "Runtime setup"
+            else -> "Launcher preferences"
+        }
+        column.addView(text(title, 24, TEXT, true).apply {
+            setPadding(0, dp(5), 0, dp(4))
+        })
+        column.addView(text(description, 12, MUTED, false))
+        return column.apply { setPadding(2, dp(6), 2, dp(16)) }
+    }
+
+    private fun startBundleInstall() {
+        val active = installCancellation
+        if (active != null) {
+            active.set(true)
+            updateInstallProgress("Membatalkan instalasi…", null)
+            installButton?.isEnabled = false
+            return
+        }
+
+        val cancellation = AtomicBoolean(false)
+        installCancellation = cancellation
+        pendingProgressText = "Memulai pemasangan paket bawaan APK…"
+        pendingProgressPercent = null
+        showPage(Page.RUNTIME)
+        installButton?.text = "Batalkan instalasi"
+        installButton?.isEnabled = true
+        updateInstallProgress(pendingProgressText, null)
+
+        Thread({
+            try {
+                RuntimeProvisioner.install(this, cancellation) { progress ->
+                    val detail = if (prefs.getBoolean("detailed_progress", true)) {
+                        val bytes = if (progress.bytesExpanded > 0L) {
+                            " • " + (progress.bytesExpanded / (1024 * 1024)) + " MiB diekstrak"
+                        } else ""
+                        val entries = if (progress.entriesExtracted > 0) {
+                            " • " + progress.entriesExtracted + " entri"
+                        } else ""
+                        bytes + entries
+                    } else ""
+                    updateInstallProgress(progress.phase + detail, progress.percent)
+                }
+
+                if (!imageFsReady()) {
+                    ImageFsProvisioner.install(this, cancellation = cancellation) { progress ->
+                        val detail = if (prefs.getBoolean("detailed_progress", true)) {
+                            val bytes = if (progress.bytesExpanded > 0L) {
+                                " • " + (progress.bytesExpanded / (1024 * 1024)) + " MiB diekstrak"
+                            } else ""
+                            val entries = if (progress.entriesExtracted > 0) {
+                                " • " + progress.entriesExtracted + " entri"
+                            } else ""
+                            bytes + entries
+                        } else ""
+                        updateInstallProgress(progress.phase + detail, progress.percent)
+                    }
+                }
+
+                EngineSetupProvisioner.prepare(this, cancellation) { progress ->
+                    val detail = if (prefs.getBoolean("detailed_progress", true)) {
+                        " • " + progress.completedFiles + "/" + progress.totalFiles +
+                            " file • " + (progress.bytesCompleted / (1024 * 1024)) + " MiB"
+                    } else ""
+                    updateInstallProgress(progress.phase + detail, null)
+                }
+
+                runOnUiThread {
+                    installCancellation = null
+                    pendingProgressText = "Selesai. Engine Runtime, ImageFS, overlay, dan prefix berhasil disiapkan."
+                    pendingProgressPercent = 100
+                    showPage(Page.RUNTIME)
+                    Toast.makeText(this, "Runtime berhasil disiapkan", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    installCancellation = null
+                    pendingProgressText = error.message ?: "Instalasi gagal. Periksa detail diagnosa."
+                    pendingProgressPercent = null
+                    showPage(Page.RUNTIME)
+                    Toast.makeText(this, pendingProgressText, Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "LauncherX-Bundle-Install").start()
+    }
+
+    private fun updateInstallProgress(message: String, percent: Int?) {
+        pendingProgressText = message
+        pendingProgressPercent = percent
+        runOnUiThread {
+            installStatus?.text = message
+            installProgress?.apply {
+                isIndeterminate = percent == null && installCancellation != null
+                if (percent != null) progress = percent
+            }
+            installButton?.text = if (installCancellation != null) "Batalkan instalasi" else "Install / Repair semua komponen"
         }
     }
 
-    private fun savedFolderLabel(): String {
-        val saved = prefs.getString("game_tree_uri", null)
-        return if (saved == null) "Belum ada folder yang dipilih"
-        else Uri.parse(saved).lastPathSegment ?: "Folder game tersimpan"
-    }
+    private fun runtimeStateLabel(): String =
+        if (RuntimeProvisioner.installedRuntime(this) != null) "Engine Runtime 0.4.0 terpasang"
+        else "Engine Runtime belum dipasang"
+
+    private fun imageFsStateLabel(): String =
+        if (imageFsReady()) "Bionic ImageFS terpasang" else "ImageFS belum dipasang"
 
     private fun imageFsReady(): Boolean {
         val root = File(filesDir, "engine/imagefs")
         val provenanceFile = File(root, "engine-imagefs-provenance.json")
-        if (!provenanceFile.isFile) return false
+        if (!provenanceFile.isFile || java.nio.file.Files.isSymbolicLink(root.toPath())) return false
         return try {
-            val metadata = org.json.JSONObject(provenanceFile.readText())
+            val metadata = JSONObject(provenanceFile.readText())
             metadata.optInt("schema", -1) == 1 &&
-                listOf("usr", "usr/bin", "usr/lib").all { path ->
-                    val item = File(root, path)
+                listOf("usr", "usr/bin", "usr/lib").all { relative ->
+                    val item = File(root, relative)
                     item.isDirectory && !java.nio.file.Files.isSymbolicLink(item.toPath())
                 }
         } catch (_: Exception) {
@@ -183,186 +514,197 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun runtimeStateLabel(): String =
-        if (imageFsReady()) "ImageFS terpasang dan terdeteksi" else "ImageFS belum terpasang / perlu dipulihkan"
-
-    private fun engineRuntimeStateLabel(): String =
-        RuntimeProvisioner.installedRuntime(this)?.let { "Engine Runtime 0.4.0 terpasang" }
-            ?: "Engine Runtime belum dipasang"
-
-    private fun engineSetupReady(): Boolean = EngineSetupProvisioner.isReady(this)
-
-    private fun engineSetupStateLabel(): String =
-        if (engineSetupReady()) "Overlay + prefix sudah disiapkan"
-        else "Overlay + prefix belum disiapkan"
-
-    private fun refreshSetupUi() {
-        if (!::setupStatus.isInitialized || !::setupButton.isInitialized) return
-        if (setupCancellation != null) return
-        val ready = engineSetupReady()
-        setupStatus.text = if (ready) "Overlay + prefix sudah disiapkan" else "Overlay + prefix belum disiapkan"
-        setupButton.isEnabled = !ready &&
-            RuntimeProvisioner.installedRuntime(this) != null && imageFsReady()
-        setupButton.text = if (ready) "Setup selesai" else "Siapkan Engine + Prefix"
+    private fun handlePlay(game: GameEntry) {
+        val missing = mutableListOf<String>()
+        if (RuntimeProvisioner.installedRuntime(this) == null) missing += "Engine Runtime"
+        if (!imageFsReady()) missing += "ImageFS"
+        if (!EngineSetupProvisioner.isReady(this)) missing += "overlay dan prefix Wine"
+        if (missing.isNotEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Runtime belum siap")
+                .setMessage("Komponen berikut belum siap: " + missing.joinToString(", ") +
+                    ".\n\nBuka Runtime Manager untuk memasangnya.")
+                .setNegativeButton("Nanti", null)
+                .setPositiveButton("Runtime Manager") { _, _ -> showPage(Page.RUNTIME) }
+                .show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Play belum tersedia")
+            .setMessage(
+                "Game " + game.name + " sudah terdaftar dan Engine Runtime siap. Namun host display X11, input controller/touch, dan audio Android belum terintegrasi, sehingga executable belum dapat dijalankan dengan aman. Tombol Play akan diaktifkan setelah host bridge tersedia."
+            )
+            .setPositiveButton("Mengerti", null)
+            .show()
     }
 
-    private fun startEngineSetup() {
-        val active = setupCancellation
-        if (active != null) {
-            active.set(true)
-            setupStatus.text = "Membatalkan persiapan Engine…"
-            setupButton.isEnabled = false
-            return
+    private fun openGamePicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                "application/x-msdownload",
+                "application/vnd.microsoft.portable-executable",
+                "application/octet-stream"
+            ))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        if (RuntimeProvisioner.installedRuntime(this) == null || !imageFsReady()) {
-            setupStatus.text = "Pasang Engine Runtime dan ImageFS terlebih dahulu"
-            return
-        }
-        val cancellation = AtomicBoolean(false)
-        setupCancellation = cancellation
-        setupButton.text = "Batalkan persiapan"
-        setupButton.isEnabled = true
-        setupStatus.text = "Memverifikasi template prefix…"
-        Thread({
-            try {
-                val result = EngineSetupProvisioner.prepare(this, cancellation) { progress ->
-                    runOnUiThread {
-                        val percent = if (progress.totalBytes > 0L) {
-                            " • ${(progress.bytesCompleted * 100L / progress.totalBytes).coerceIn(0, 100)}%"
-                        } else ""
-                        val files = if (progress.totalFiles > 0) {
-                            " • ${progress.completedFiles}/${progress.totalFiles} file"
-                        } else ""
-                        val size = if (progress.totalBytes > 0L) {
-                            " • ${progress.bytesCompleted / (1024 * 1024)} / ${progress.totalBytes / (1024 * 1024)} MiB"
-                        } else ""
-                        setupStatus.text = progress.phase + percent + files + size
-                    }
-                }
-                runOnUiThread {
-                    setupCancellation = null
-                    refreshSetupUi()
-                    setupStatus.text = "Overlay ${result.overlayFiles} file + prefix Wine berhasil disiapkan"
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    setupCancellation = null
-                    refreshSetupUi()
-                    setupStatus.text = error.message ?: "Persiapan Engine gagal"
-                    if (!engineSetupReady()) setupButton.text = "Coba siapkan lagi"
-                }
-            }
-        }, "LauncherX-Engine-Setup").start()
+        startActivityForResult(intent, chooseGameFile)
     }
 
-    private fun startRuntimeInstall() {
-        val active = runtimeInstallCancellation
-        if (active != null) {
-            active.set(true)
-            engineStatus.text = "Membatalkan pemasangan Engine Runtime…"
-            engineInstallButton.isEnabled = false
-            return
+    private fun openGameFolderPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        val cancellation = AtomicBoolean(false)
-        runtimeInstallCancellation = cancellation
-        engineInstallButton.text = "Batalkan pemasangan"
-        engineInstallButton.isEnabled = true
-        engineStatus.text = "Menghubungi GitHub Release…"
-        Thread({
-            try {
-                val result = RuntimeProvisioner.install(this, cancellation = cancellation) { progress ->
-                    runOnUiThread {
-                        val percent = progress.percent?.let { " • $it%" } ?: ""
-                        val bytes = if (progress.bytesReceived > 0) {
-                            " • ${progress.bytesReceived / (1024 * 1024)} MiB"
-                        } else ""
-                        engineStatus.text = "${progress.phase}$percent$bytes"
-                    }
-                }
-                runOnUiThread {
-                    engineStatus.text = "Engine Runtime ${result.version} terpasang dan checksum valid"
-                    engineInstallButton.text = "Engine Runtime sudah terpasang"
-                    engineInstallButton.isEnabled = false
-                    runtimeInstallCancellation = null
-                    refreshSetupUi()
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    engineStatus.text = error.message ?: "Pemasangan Engine Runtime gagal"
-                    engineInstallButton.text = "Coba pasang lagi"
-                    engineInstallButton.isEnabled = true
-                    runtimeInstallCancellation = null
-                }
-            }
-        }, "LauncherX-Engine-Runtime").start()
+        startActivityForResult(intent, chooseGameFolder)
     }
 
-    private fun startImageFsInstall() {
-        val active = installCancellation
-        if (active != null) {
-            active.set(true)
-            runtimeStatus.text = "Membatalkan pemasangan…"
-            installButton.isEnabled = false
-            return
-        }
-        val cancellation = AtomicBoolean(false)
-        installCancellation = cancellation
-        installButton.text = "Batalkan pemasangan"
-        installButton.isEnabled = true
-        runtimeStatus.text = "Menyiapkan pemasangan ImageFS…"
-        Thread({
-            try {
-                val result = ImageFsProvisioner.install(this, cancellation = cancellation) { progress ->
-                    runOnUiThread {
-                        val percent = progress.percent?.let { " • $it%" } ?: ""
-                        val bytes = if (progress.bytesReceived > 0) {
-                            " • ${progress.bytesReceived / (1024 * 1024)} MiB"
-                        } else ""
-                        runtimeStatus.text = "${progress.phase}$percent$bytes"
+    @Deprecated("Deprecated by Android, retained for API compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data?.data == null) return
+        val uri = data.data!!
+        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        try {
+            contentResolver.takePersistableUriPermission(uri, flags)
+            when (requestCode) {
+                chooseGameFile -> {
+                    val name = queryDisplayName(uri)
+                    if (!name.endsWith(".exe", ignoreCase = true)) {
+                        Toast.makeText(this, "Pilih file Windows .exe", Toast.LENGTH_LONG).show()
+                        return
                     }
+                    val games = loadGames().toMutableList()
+                    if (games.none { it.uri == uri.toString() }) {
+                        games += GameEntry(uri.toString(), name)
+                        saveGames(games)
+                    }
+                    showPage(Page.GAMES)
                 }
-                runOnUiThread {
-                    runtimeStatus.text = "ImageFS terpasang dan tervalidasi"
-                    installButton.text = "ImageFS sudah terpasang"
-                    installButton.isEnabled = false
-                    installCancellation = null
-                    refreshSetupUi()
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    runtimeStatus.text = error.message ?: "Pemasangan ImageFS gagal"
-                    installButton.text = "Coba lagi"
-                    installButton.isEnabled = true
-                    installCancellation = null
+                chooseGameFolder -> {
+                    prefs.edit().putString("game_tree_uri", uri.toString()).apply()
+                    showPage(Page.SETTINGS)
                 }
             }
-        }, "LauncherX-ImageFS").start()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "Izin file/folder tidak dapat disimpan.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) return cursor.getString(index) ?: "Windows game.exe"
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "Windows game.exe"
+    }
+
+    private fun loadGames(): List<GameEntry> {
+        return try {
+            val json = JSONArray(prefs.getString("games_json", "[]"))
+            buildList {
+                for (i in 0 until json.length()) {
+                    val item = json.getJSONObject(i)
+                    val uri = item.optString("uri")
+                    val name = item.optString("name")
+                    if (uri.isNotBlank() && name.isNotBlank()) add(GameEntry(uri, name))
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveGames(games: List<GameEntry>) {
+        val json = JSONArray()
+        games.forEach { game ->
+            json.put(JSONObject().put("uri", game.uri).put("name", game.name))
+        }
+        prefs.edit().putString("games_json", json.toString()).apply()
+    }
+
+    private fun confirmRemoveGame(game: GameEntry) {
+        val remove = {
+            saveGames(loadGames().filterNot { it.uri == game.uri })
+            showPage(Page.GAMES)
+        }
+        if (!prefs.getBoolean("confirm_remove_game", true)) {
+            remove()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Remove game?")
+                .setMessage(game.name + " akan dihapus dari library launcher. File asli tidak dihapus.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove") { _, _ -> remove() }
+                .show()
+        }
+    }
+
+    private fun savedFolderLabel(): String {
+        val saved = prefs.getString("game_tree_uri", null)
+        return if (saved == null) "Belum ada folder game yang dipilih"
+        else Uri.parse(saved).lastPathSegment ?: "Folder game tersimpan"
+    }
+
+    private fun applyKeepScreenOn() {
+        if (prefs.getBoolean("keep_screen_on", true)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(18), dp(18), dp(18), dp(18))
-        background = GradientDrawable().apply {
-            setColor(Color.rgb(22, 30, 52))
-            cornerRadius = dp(18).toFloat()
-            setStroke(dp(1), Color.rgb(43, 57, 88))
-        }
+        setPadding(dp(17), dp(17), dp(17), dp(17))
+        background = rounded(SURFACE, dp(19)).apply { setStroke(dp(1), BORDER) }
     }
 
-    private fun label(text: String, size: Int, color: Int, bold: Boolean) =
+    private fun text(value: String, size: Int, color: Int, bold: Boolean) =
         TextView(this).apply {
-            this.text = text
+            text = value
             textSize = size.toFloat()
             setTextColor(color)
             typeface = if (bold) Typeface.create("sans-serif", Typeface.BOLD)
-            else Typeface.create("sans-serif", Typeface.NORMAL)
+                else Typeface.create("sans-serif", Typeface.NORMAL)
             gravity = Gravity.START
+            includeFontPadding = true
         }
 
-    private fun marginParams(top: Int) = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT
-    ).apply { topMargin = dp(top) }
+    private fun actionButton(title: String, primary: Boolean, onClick: () -> Unit) =
+        TextView(this).apply {
+            text = title
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(if (primary) BG else TEXT)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            background = rounded(if (primary) BLUE else SURFACE_ALT, dp(13)).apply {
+                if (!primary) setStroke(dp(1), BORDER)
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = radius.toFloat()
+    }
+
+    private fun margin(top: Int) = LinearLayout.LayoutParams(-1, -2).apply {
+        topMargin = dp(top)
+    }
+
+    private fun margin(start: Int, top: Int, end: Int, bottom: Int) =
+        LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(start), dp(top), dp(end), dp(bottom))
+        }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 }
