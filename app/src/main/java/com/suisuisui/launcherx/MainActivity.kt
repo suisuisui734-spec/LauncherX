@@ -123,11 +123,24 @@ class MainActivity : Activity() {
         else Uri.parse(saved).lastPathSegment ?: "Folder game tersimpan"
     }
 
-    private fun imageFsReady(): Boolean =
-        File(filesDir, "engine/imagefs/engine-imagefs-provenance.json").isFile
+    private fun imageFsReady(): Boolean {
+        val root = File(filesDir, "engine/imagefs")
+        val provenanceFile = File(root, "engine-imagefs-provenance.json")
+        if (!provenanceFile.isFile) return false
+        return try {
+            val metadata = org.json.JSONObject(provenanceFile.readText())
+            metadata.optInt("schema", -1) == 1 &&
+                listOf("usr", "usr/bin", "usr/lib").all { path ->
+                    val item = File(root, path)
+                    item.isDirectory && !java.nio.file.Files.isSymbolicLink(item.toPath())
+                }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun runtimeStateLabel(): String =
-        if (imageFsReady()) "ImageFS terpasang" else "ImageFS belum dipasang"
+        if (imageFsReady()) "ImageFS terpasang dan terdeteksi" else "ImageFS belum terpasang / perlu dipulihkan"
 
     private fun startImageFsInstall() {
         val active = installCancellation
