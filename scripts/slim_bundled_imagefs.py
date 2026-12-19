@@ -146,8 +146,27 @@ def main():
     for name in ("imagefs_bionic.txz", "extras.tzst"):
         path = ROOT / name
         print(f"Processing {name}...", flush=True)
+        item = manifest["assets"][name]
+        original_size = path.stat().st_size
+        original_sha = item.get("sha256", "")
+        if name == "extras.tzst":
+            # The upstream extras payload is not safely rewritable by the
+            # streaming tar reader (its member stream ends before the declared
+            # tar payload). Preserve the byte-identical upstream archive rather
+            # than risk dropping runtime files. It remains bundled and verified.
+            item["original_size_bytes"] = original_size
+            item["original_sha256"] = original_sha
+            item["size_bytes"] = original_size
+            item["sha256"] = original_sha
+            item["slimming"] = "skipped-preserved-upstream-format"
+            item["removed_archive_entries"] = 0
+            item["retained_archive_entries"] = None
+            total_before += original_size
+            total_after += original_size
+            print(f"{name}: preserved unchanged ({original_size:,} bytes); archive format not rewritten")
+            continue
         try:
-            before, after, removed, kept = slim(path, name.endswith(".tzst"))
+            before, after, removed, kept = slim(path, False)
         except Exception as error:
             raise RuntimeError(f"{name} processing failed: {error}") from error
         digest = hashlib.sha256()
@@ -155,17 +174,16 @@ def main():
             for chunk in iter(lambda: archive_stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         digest = digest.hexdigest()
-        item = manifest["assets"][name]
-        item["original_size_bytes"] = item.get("size_bytes", before)
-        item["original_sha256"] = item.get("sha256", "")
+        item["original_size_bytes"] = original_size
+        item["original_sha256"] = original_sha
         item["size_bytes"] = after
         item["sha256"] = digest
         item["slimming"] = "bionic-runtime-safe-v1"
         item["removed_archive_entries"] = removed
         item["retained_archive_entries"] = kept
-        total_before += before
+        total_before += original_size
         total_after += after
-        print(f"{name}: {before:,} -> {after:,} bytes; removed {removed} entries; SHA-256 {digest}")
+        print(f"{name}: {original_size:,} -> {after:,} bytes; removed {removed} entries; SHA-256 {digest}")
     manifest["slimming"] = {"profile": "bionic-runtime-safe-v1", "before_bytes": total_before,
                             "after_bytes": total_after,
                             "reduction_percent": round((total_before-total_after)*100/total_before, 2) if total_before else 0}
