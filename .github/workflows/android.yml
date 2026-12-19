@@ -46,7 +46,10 @@ jobs:
       - name: Accept Android SDK licenses
         shell: bash
         run: |
-          set -o pipefail
+          # sdkmanager exits successfully after consuming all answers; with
+          # pipefail, the producer (yes) can report SIGPIPE when sdkmanager
+          # closes stdin. Keep the consumer's exit code authoritative.
+          set +o pipefail
           yes | "${{ steps.sdk.outputs.sdkmanager }}" --sdk_root="$ANDROID_HOME" --licenses
 
       - name: Install Android platform
