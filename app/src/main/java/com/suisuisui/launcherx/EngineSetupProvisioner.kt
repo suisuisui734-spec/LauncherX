@@ -77,8 +77,8 @@ object EngineSetupProvisioner {
         ensureRealDirectory(imageFs, prefixParent)
         val targetPrefix = File(prefixParent, ".wine")
         if (!targetPrefix.exists() && !Files.isSymbolicLink(targetPrefix.toPath())) {
-            copyPrefix(sourcePrefix, targetPrefix, templateChecksums, cancellation, onProgress)
-            validatePrefix(targetPrefix)
+            copyPrefix(sourcePrefix, targetPrefix, imageFs, templateChecksums, cancellation, onProgress)
+            validatePrefix(targetPrefix, imageFs)
         } else {
             validatePrefix(targetPrefix)
         }
@@ -168,6 +168,7 @@ object EngineSetupProvisioner {
     private fun copyPrefix(
         source: File,
         target: File,
+        imageFsRoot: File,
         checksums: File,
         cancellation: AtomicBoolean,
         onProgress: (Progress) -> Unit
@@ -203,7 +204,12 @@ object EngineSetupProvisioner {
                         val valid = (name == "dosdevices/c:" && linkTarget == "../drive_c") ||
                             (name == "dosdevices/z:" && linkTarget == "/")
                         if (!valid) throw SetupException("Symlink prefix tidak diizinkan: $name")
-                        Files.createSymbolicLink(out, java.nio.file.Paths.get(linkTarget))
+                        val targetPath = if (name == "dosdevices/z:" && linkTarget == "/") {
+                            out.parent.relativize(imageFsRoot.toPath().toAbsolutePath().normalize())
+                        } else {
+                            java.nio.file.Paths.get(linkTarget)
+                        }
+                        Files.createSymbolicLink(out, targetPath)
                     } else {
                         Files.copy(file, out)
                         copyMode(file.toFile(), out.toFile())
@@ -220,7 +226,7 @@ object EngineSetupProvisioner {
                     return FileVisitResult.CONTINUE
                 }
             })
-            validatePrefix(stagedWine)
+            validatePrefix(stagedWine, imageFsRoot)
             verifyChecksums(staging, checksums, cancellation, onProgress)
             if (target.exists() || Files.isSymbolicLink(target.toPath())) throw SetupException("Prefix muncul saat pemasangan.")
             Files.move(stagedWine.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
@@ -233,16 +239,23 @@ object EngineSetupProvisioner {
         }
     }
 
-    private fun validatePrefix(prefix: File) {
+    private fun validatePrefix(prefix: File, imageFsRoot: File) {
         if (!prefix.isDirectory || Files.isSymbolicLink(prefix.toPath())) throw SetupException("Prefix Wine tidak valid.")
         listOf("system.reg", "user.reg", "userdef.reg").forEach {
             if (!File(prefix, it).isFile) throw SetupException("Prefix tidak memiliki $it.")
         }
         val c = File(prefix, "dosdevices/c:")
         val z = File(prefix, "dosdevices/z:")
-        if (!Files.isSymbolicLink(c.toPath()) || Files.readSymbolicLink(c.toPath()).toString() != "../drive_c" ||
-            !Files.isSymbolicLink(z.toPath()) || Files.readSymbolicLink(z.toPath()).toString() != "/") {
+        if (!Files.isSymbolicLink(c.toPath()) ||
+            Files.readSymbolicLink(c.toPath()).toString() != "../drive_c" ||
+            !Files.isSymbolicLink(z.toPath())) {
             throw SetupException("Tautan drive pada prefix tidak valid.")
+        }
+        val zTarget = z.parentFile.toPath().toAbsolutePath().normalize()
+            .resolve(Files.readSymbolicLink(z.toPath())).normalize()
+        val expectedRoot = imageFsRoot.toPath().toAbsolutePath().normalize()
+        if (zTarget != expectedRoot) {
+            throw SetupException("Tautan drive Z: harus menunjuk ke root ImageFS, bukan root Android.")
         }
     }
 
@@ -340,11 +353,21 @@ object EngineSetupProvisioner {
             }
 
             val prefix = File(imageFs, "home/xuser/.wine")
-            validatePrefix(prefix)
-            val protonLink = safeChild(imageFs, "opt/${proton.name}")
-            if (!Files.isSymbolicLink(protonLink.toPath()) ||
-                Files.readSymbolicLink(protonLink.toPath()).toString() != proton.canonicalPath) {
+            validatePrefix(prefix, imageFs)
+            val optDirectory = safeChild(imageFs, "opt")
+            if (!optDirectory.isDirectory || Files.isSymbolicLink(optDirectory.toPath())) {
+                throw SetupException("Direktori opt ImageFS tidak valid.")
+            }
+            // The final path is intentionally a symlink. Validate its real
+            // parent separately instead of passing the leaf through safeChild().
+            val protonLink = File(optDirectory, proton.name)
+            if (!Files.isSymbolicLink(protonLink.toPath())) {
                 throw SetupException("Proton component link is missing.")
+            }
+            val linkedTarget = protonLink.parentFile.toPath()
+                .resolve(Files.readSymbolicLink(protonLink.toPath())).normalize().toFile().canonicalFile
+            if (linkedTarget != proton.canonicalFile) {
+                throw SetupException("Proton component link points to the wrong runtime.")
             }
             true
         } catch (_: Exception) {
