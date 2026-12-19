@@ -150,15 +150,19 @@ object GraphicsCapabilityProbe {
             // Prefer a real ES3 context; use ES2 only as a compatibility fallback.
             var config: EGLConfig? = null
             try {
-                config = chooseConfig(EGL_OPENGL_ES3_BIT_KHR)
-                eglContext = createContext(config, 3)
-                if (eglContext != EGL14.EGL_NO_CONTEXT) selectedClientVersion = 3
+                val es3Config = chooseConfig(EGL_OPENGL_ES3_BIT_KHR)
+                val es3Context = createContext(es3Config, 3)
+                if (es3Context != EGL14.EGL_NO_CONTEXT) {
+                    config = es3Config
+                    eglContext = es3Context
+                    selectedClientVersion = 3
+                }
             } catch (error: Exception) {
                 Log.i(TAG, "ES3 config/context unavailable; trying ES2", error)
             }
             if (eglContext == EGL14.EGL_NO_CONTEXT) {
                 config = chooseConfig(EGL_OPENGL_ES2_BIT)
-                eglContext = createContext(config, 2)
+                eglContext = createContext(config!!, 2)
                 check(eglContext != EGL14.EGL_NO_CONTEXT) {
                     "Driver gagal membuat context GLES 3 dan GLES 2"
                 }
@@ -170,7 +174,7 @@ object GraphicsCapabilityProbe {
                 EGL14.EGL_HEIGHT, 1,
                 EGL14.EGL_NONE
             )
-            surface = EGL14.eglCreatePbufferSurface(display, config, pbufferAttributes, 0)
+            surface = EGL14.eglCreatePbufferSurface(display, config!!, pbufferAttributes, 0)
             check(surface != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface gagal" }
             check(EGL14.eglMakeCurrent(display, surface, surface, eglContext)) {
                 "eglMakeCurrent gagal"
