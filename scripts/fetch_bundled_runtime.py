@@ -5,7 +5,10 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import hashlib
 import json
+import posixpath
+import subprocess
 import sys
+import tarfile
 
 ASSETS = Path("app/src/main/assets/engine")
 ARCHIVE_NAME = "Engine-Runtime-Lite-arm64-bionic-mali-g57.tar.zst"
@@ -36,6 +39,98 @@ class SafeRedirect(HTTPRedirectHandler):
         validate(resolved)
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
+
+
+
+def inspect_runtime_archive(path):
+    """Stream the tar.zst once to calculate expansion size and reject unsafe members."""
+    process = subprocess.Popen(
+        ["zstd", "-q", "-d", "-c", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if process.stdout is None:
+        raise RuntimeError("Could not open the Engine Runtime decompressor.")
+
+    entries = 0
+    expanded = 0
+    seen = set()
+    try:
+        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+            for member in archive:
+                entries += 1
+                if entries > 100_000:
+                    raise RuntimeError("Engine Runtime contains too many archive entries.")
+                name = member.name
+                if not name or name.startswith("/") or "\\\\" in name:
+                    raise RuntimeError(f"Unsafe Engine Runtime path: {name!r}")
+                while name.startswith("./"):
+                    name = name[2:]
+                if name.endswith("/"):
+                    name = name[:-1]
+                if name in ("", "."):
+                    if not member.isdir():
+                        raise RuntimeError("Engine Runtime root header must be a directory.")
+                    continue
+                parts = name.split("/")
+                if any(part in ("", ".", "..") for part in parts):
+                    raise RuntimeError(f"Unsafe Engine Runtime path: {member.name!r}")
+                if name != "runtime" and not name.startswith("runtime/"):
+                    raise RuntimeError(f"Engine Runtime path outside runtime/: {member.name}")
+                if name in seen:
+                    raise RuntimeError(f"Duplicate Engine Runtime member: {name}")
+                seen.add(name)
+
+                if member.isdir():
+                    continue
+                if member.isfile():
+                    if getattr(member, "sparse", None):
+                        raise RuntimeError(f"Sparse runtime members are not supported: {name}")
+                    if member.size < 0:
+                        raise RuntimeError(f"Invalid runtime member size: {name}")
+                    expanded += member.size
+                    if expanded > 4 * 1024 * 1024 * 1024:
+                        raise RuntimeError("Engine Runtime expands beyond the 4 GiB safety limit.")
+                    continue
+                if member.issym():
+                    target = member.linkname
+                    if name == "runtime/proton-prefix-template/.wine/dosdevices/z:" and target == "/":
+                        continue
+                    if not target or target.startswith("/") or "\\\\" in target:
+                        raise RuntimeError(f"Unsafe Engine Runtime symlink: {name} -> {target}")
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+                    if resolved == ".." or resolved.startswith("../") or not resolved.startswith("runtime/"):
+                        raise RuntimeError(f"Engine Runtime symlink escapes runtime/: {name} -> {target}")
+                    continue
+                if member.islnk():
+                    target = member.linkname
+                    while target.startswith("./"):
+                        target = target[2:]
+                    if target.startswith("/") or "\\\\" in target or ".." in target.split("/"):
+                        raise RuntimeError(f"Unsafe Engine Runtime hardlink: {name} -> {target}")
+                    if target != "runtime" and not target.startswith("runtime/"):
+                        raise RuntimeError(f"Engine Runtime hardlink escapes runtime/: {name} -> {target}")
+                    continue
+                raise RuntimeError(f"Unsupported Engine Runtime entry type: {name}")
+        # Drain the decompressor to EOF so the Zstandard frame checksum is checked.
+        process.stdout.read()
+        code = process.wait()
+        if code != 0:
+            detail = process.stderr.read().decode("utf-8", "replace")[-1200:] if process.stderr else ""
+            raise RuntimeError(f"Engine Runtime Zstandard validation failed: {detail or code}")
+        if not entries or "runtime" not in seen:
+            raise RuntimeError("Engine Runtime archive has no runtime/ root.")
+        return {"entry_count": entries, "expanded_size_bytes": expanded}
+    except Exception:
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
+        raise
+    finally:
+        if process.stdout:
+            process.stdout.close()
+        if process.stderr:
+            process.stderr.close()
 
 def main():
     validate(SOURCE)
@@ -81,6 +176,7 @@ def main():
         if actual != EXPECTED_SHA256:
             raise RuntimeError(f"Engine Runtime SHA-256 mismatch: {actual}")
 
+        archive_info = inspect_runtime_archive(temporary)
         temporary.replace(target)
         manifest = {
             "schema": 1,
@@ -90,10 +186,12 @@ def main():
             "sha256": actual,
             "source_url": SOURCE,
             "engine_version": "0.4.0",
+            **archive_info,
         }
         (ASSETS / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         print()
         print(f"VERIFIED {ARCHIVE_NAME}: {copied:,} bytes; SHA-256 OK")
+        print(f"Runtime expansion: {archive_info['expanded_size_bytes']:,} bytes in {archive_info['entry_count']:,} entries")
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
