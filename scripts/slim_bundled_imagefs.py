@@ -108,10 +108,14 @@ def link_target(path, member, kind):
 
 
 def is_pruned_path(path, kind):
+    # The Android installer removes all non-directory entries below these
+    # same trees after extraction, including links.
     if any(is_under(path, prefix) for prefix in RULES):
-        return True
+        return kind != "directory"
+    # The Android installer also removes regular files and hard links with
+    # static-library/libtool suffixes under usr/lib, but not symlinks.
     return (
-        kind == "file"
+        kind in ("file", "hardlink")
         and path.startswith("usr/lib/")
         and path.lower().endswith((".a", ".la"))
     )
@@ -252,7 +256,7 @@ def write_repacked_archive(source_path, output_path, candidates, metadata, xz):
                         if seen_root:
                             continue
                         seen_root = True
-                    if kind == "file" and name in candidates:
+                    if name in candidates:
                         continue
 
                     if kind == "file":
