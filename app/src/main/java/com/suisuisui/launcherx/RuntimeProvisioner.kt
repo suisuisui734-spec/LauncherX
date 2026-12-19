@@ -333,8 +333,11 @@ object RuntimeProvisioner {
                 budget.entries++
                 if (budget.entries > MAX_MEMBERS) throw InstallException("Arsip runtime memiliki terlalu banyak entri.")
                 val name = canonical(entry.name)
-                if (!name.startsWith("runtime/") || name in seen) {
+                if ((name != "runtime" && !name.startsWith("runtime/")) || name in seen) {
                     throw InstallException("Path runtime duplikat atau di luar root arsip: $name")
+                }
+                if (name == "runtime" && !entry.isDirectory) {
+                    throw InstallException("Root arsip runtime harus berupa direktori.")
                 }
                 seen.add(name)
                 val directory = entry.isDirectory
