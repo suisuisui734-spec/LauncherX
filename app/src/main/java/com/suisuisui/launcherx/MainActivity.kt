@@ -200,7 +200,7 @@ class MainActivity : Activity() {
                 setPadding(0, dp(12), 0, dp(6))
             })
             empty.addView(text(
-                "Tambahkan file .exe dari folder game PC kamu. File game tetap berada di penyimpanan yang kamu pilih.",
+                "Impor seluruh folder game agar executable dan aset pendukung tersalin ke penyimpanan privat aplikasi. Menambahkan .exe saja hanya membuat referensi.",
                 13, MUTED, false
             ).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER })
             empty.addView(actionButton("Import folder game", true) { openGameImportPicker() }, margin(18))
@@ -247,7 +247,7 @@ class MainActivity : Activity() {
         note.addView(text("STATUS", 10, BLUE, true))
         val ready = EngineSetupProvisioner.isReady(this)
         note.addView(text(
-            if (ready) "Runtime dan prefix siap. Host display/input masih menjadi prasyarat Play."
+            if (ready) "Runtime dan prefix siap. Folder game lokal harus diimpor; display, input, dan audio masih menjadi prasyarat Play."
             else "Pasang paket Engine dari tab Runtime sebelum mencoba menjalankan game.",
             13, MUTED, false
         ).apply { setPadding(0, dp(7), 0, 0) })
@@ -525,20 +525,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun checkDisplayEndpoint() {
-        displayStatus?.text = "Memeriksa endpoint :0…"
-        Thread({
-            val result = X11DisplayProbe.probe(":0", 700)
-            runOnUiThread {
-                displayStatus?.text = if (result.ready) {
-                    "X11 siap • ${result.endpoint?.host}:${result.endpoint?.port}"
-                } else {
-                    "Tidak tersedia • ${result.message}"
-                }
-            }
-        }, "LauncherX-X11-Probe").start()
-    }
-
     private fun checkGraphicsCapabilities() {
         graphicsStatus?.text = "Memeriksa EGL dan fitur grafis Android…"
         Thread({
@@ -573,25 +559,38 @@ class MainActivity : Activity() {
     }
 
     private fun handlePlay(game: GameEntry) {
+        if (!isImportedGameAvailable(game)) {
+            AlertDialog.Builder(this)
+                .setTitle("Folder game belum diimpor")
+                .setMessage(
+                    "Entri ini belum memiliki salinan folder game lengkap di penyimpanan privat. " +
+                        "Pilih folder utama game agar file executable dan aset pendukung tetap memiliki struktur yang benar."
+                )
+                .setNegativeButton("Nanti", null)
+                .setPositiveButton("Import folder") { _, _ -> openGameImportPicker() }
+                .show()
+            return
+        }
+
         val missing = mutableListOf<String>()
         if (RuntimeProvisioner.installedRuntime(this) == null) missing += "Engine Runtime"
         if (!imageFsReady()) missing += "ImageFS"
         if (!EngineSetupProvisioner.isReady(this)) missing += "overlay dan prefix Wine"
-        if (!isImportedGameAvailable(game)) missing += "salinan lokal folder game lengkap"
         if (missing.isNotEmpty()) {
             AlertDialog.Builder(this)
-                .setTitle("Persiapan belum lengkap")
+                .setTitle("Runtime belum siap")
                 .setMessage("Komponen berikut belum siap: " + missing.joinToString(", ") +
-                    ".\n\nImpor folder game lengkap dan siapkan Runtime Manager terlebih dahulu.")
+                    ".\n\nBuka Runtime Manager untuk memasangnya.")
                 .setNegativeButton("Nanti", null)
                 .setPositiveButton("Runtime Manager") { _, _ -> showPage(Page.RUNTIME) }
                 .show()
             return
         }
+
         AlertDialog.Builder(this)
             .setTitle("Display bridge belum tersedia")
             .setMessage(
-                "Salinan lokal " + game.name + " sudah tersedia. Namun LauncherX belum membundel display server dan native renderer untuk output game 3D, serta bridge input Android dan audio. Engine tidak akan dijalankan sampai jalur tersebut benar-benar tersedia."
+                "Salinan lokal " + game.name + " sudah tersedia. LauncherX belum memiliki display server dan native renderer 3D tertanam, bridge input Android, audio, serta handoff path executable ke sesi Engine. Play tetap dikunci sampai semuanya terintegrasi."
             )
             .setPositiveButton("Mengerti", null)
             .show()
