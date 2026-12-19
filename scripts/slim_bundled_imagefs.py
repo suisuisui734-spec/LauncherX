@@ -157,7 +157,7 @@ def archive_metadata(path):
             }
             if kind in ("symlink", "hardlink"):
                 targets[name] = target
-            if kind == "file" and is_pruned_path(name, kind):
+            if is_pruned_path(name, kind):
                 candidates.add(name)
 
             if len(metadata) > MAX_MEMBERS:
