@@ -438,7 +438,7 @@ object RuntimeProvisioner {
                     throw InstallException("Symlink absolut runtime tidak diizinkan: ${link.path}")
                 }
             } else {
-                if (link.target.isEmpty() || link.target.contains('\\\\')) {
+                if (link.target.isEmpty() || link.target.contains('\\')) {
                     throw InstallException("Target symlink runtime tidak valid: ${link.path}")
                 }
                 val resolved = linkFile.parentFile.toPath().resolve(link.target).normalize()
@@ -459,7 +459,7 @@ object RuntimeProvisioner {
     }
 
     private fun canonical(raw: String): String {
-        if (raw.isEmpty() || raw.startsWith("/") || raw.contains('\\\\')) {
+        if (raw.isEmpty() || raw.startsWith("/") || raw.contains('\\')) {
             throw InstallException("Path arsip runtime tidak aman.")
         }
         var value = raw
@@ -490,7 +490,7 @@ object RuntimeProvisioner {
     }
 
     private fun validateRelative(value: String) {
-        if (value.isBlank() || value.startsWith("/") || value.contains('\\\\') ||
+        if (value.isBlank() || value.startsWith("/") || value.contains('\\') ||
             value.split('/').any { it.isBlank() || it == "." || it == ".." }) {
             throw InstallException("Path relatif runtime tidak aman: $value")
         }
