@@ -12,6 +12,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import android.content.res.AssetManager
+import android.os.StatFs
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.FileVisitResult
@@ -282,6 +283,9 @@ object ImageFsProvisioner {
     ) {
         val pendingLinks = mutableListOf<PendingLink>()
         val seen = HashSet<String>()
+        var lastStorageCheckBytes = 0L
+        val storageCheckInterval = 64L * 1024 * 1024
+        val storageReserve = 96L * 1024 * 1024
         val raw = BufferedInputStream(archiveFile.inputStream(), BUFFER)
         val decompressed = if (extras) ZstdCompressorInputStream(raw) else XZCompressorInputStream(raw, true)
         TarArchiveInputStream(BufferedInputStream(decompressed, BUFFER)).use { tar ->
@@ -323,6 +327,18 @@ object ImageFsProvisioner {
                     isFile -> {
                         val size = entry.size
                         if (size < 0 || budget.bytes + size > MAX_EXPANDED) throw InstallException("ImageFS exceeds 24 GiB expanded limit.")
+                        if (budget.bytes - lastStorageCheckBytes >= storageCheckInterval || size >= storageCheckInterval) {
+                            val available = StatFs(root.absolutePath).availableBytes
+                            val required = size + storageReserve
+                            if (available < required) {
+                                throw InstallException(
+                                    "Ruang penyimpanan tidak cukup saat memasang ImageFS. " +
+                                        "Dibutuhkan setidaknya ${required / (1024 * 1024)} MiB; " +
+                                        "tersedia ${available / (1024 * 1024)} MiB."
+                                )
+                            }
+                            lastStorageCheckBytes = budget.bytes
+                        }
                         if (target.exists() || Files.isSymbolicLink(target.toPath())) throw InstallException("Duplicate destination: $name")
                         target.parentFile?.mkdirs()
                         FileOutputStream(target).use { output ->
