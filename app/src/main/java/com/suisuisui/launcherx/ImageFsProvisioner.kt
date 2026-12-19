@@ -105,7 +105,12 @@ object ImageFsProvisioner {
                 .put("redirect_tzst_included", false)
                 .put("optimization", JSONObject()
                     .put("profile", "bionic-runtime-safe-v1")
+                    .put("expanded_bytes_before", budget.bytes)
                     .put("removed_bytes", optimization.first)
+                    .put("expanded_bytes_after", (budget.bytes - optimization.first).coerceAtLeast(0L))
+                    .put("reduction_percent", if (budget.bytes > 0L) {
+                        (optimization.first * 100.0 / budget.bytes).coerceIn(0.0, 100.0)
+                    } else 0.0)
                     .put("removed_files", optimization.second)
                     .put("removed_paths", JSONArray(listOf(
                         "usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/gtk-doc",
