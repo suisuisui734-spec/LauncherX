@@ -291,6 +291,13 @@ object ImageFsProvisioner {
                 checkCancelled(cancellation)
                 budget.entries++
                 val name = canonical(entry.name)
+                // Root directory headers ('.' or './') carry no payload. Skip
+                // them so valid upstream tar archives do not fail path checks.
+                if (name == ".") {
+                    if (!entry.isDirectory) throw InstallException("ImageFS root entry must be a directory.")
+                    entry = tar.nextTarEntry
+                    continue
+                }
                 if (name in seen) throw InstallException("Duplicate archive path: $name")
                 if (seen.size >= MAX_MEMBERS) throw InstallException("Archive contains too many entries.")
                 seen.add(name)
@@ -360,13 +367,19 @@ object ImageFsProvisioner {
     }
 
     private fun canonical(raw: String): String {
-        val normalized = if (raw.endsWith("/")) raw.dropLast(1) else raw
-        if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains('\\')) throw InstallException("Unsafe archive path.")
+        if (raw.isEmpty() || raw.startsWith("/") || raw.contains('\\')) {
+            throw InstallException("Unsafe archive path.")
+        }
+        var normalized = raw
+        while (normalized.startsWith("./")) normalized = normalized.drop(2)
+        if (normalized.endsWith("/")) normalized = normalized.dropLast(1)
+        if (normalized.isEmpty() || normalized == ".") return "."
         val parts = normalized.split('/')
-        if (parts.any { it.isEmpty() || it == "." || it == ".." }) throw InstallException("Non-canonical or traversing archive path.")
+        if (parts.any { it.isEmpty() || it == "." || it == ".." }) {
+            throw InstallException("Non-canonical or traversing archive path.")
+        }
         return parts.joinToString("/")
     }
-
     private fun ensureSafeParents(root: File, parent: File?) {
         if (parent == null) throw InstallException("Archive entry has no parent.")
         val rootPath = root.toPath().normalize()
