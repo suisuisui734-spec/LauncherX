@@ -79,11 +79,11 @@ class MainActivity : Activity() {
         }
         runtimeCard.addView(runtimeStatus)
         runtimeCard.addView(label(
-            "ImageFS Bionic dipasang langsung di penyimpanan privat aplikasi. Unduhan memakai HTTPS; arsip diperiksa sebelum aktivasi.",
+            "ImageFS Bionic sudah dibundel di dalam APK. Saat pertama kali dipasang, arsip diekstrak ke penyimpanan privat aplikasi.",
             13, Color.rgb(183, 192, 211), false
         ))
         installButton = Button(this).apply {
-            text = if (imageFsReady()) "ImageFS sudah terpasang" else "Pasang ImageFS"
+            text = if (imageFsReady()) "ImageFS sudah terpasang" else "Ekstrak ImageFS bawaan APK"
             isAllCaps = false
             isEnabled = !imageFsReady()
             setOnClickListener { startImageFsInstall() }
