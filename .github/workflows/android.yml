@@ -57,6 +57,9 @@ jobs:
           "${{ steps.sdk.outputs.sdkmanager }}" --sdk_root="$ANDROID_HOME" \
             "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
+      - name: Validate Python bundlers
+        run: python3 -m py_compile scripts/fetch_bundled_imagefs.py scripts/slim_bundled_imagefs.py scripts/fetch_bundled_runtime.py scripts/verify_bundled_apk.py
+
       - name: Test safe ImageFS archive slimming
         run: python3 -m unittest discover -s tests -p 'test_slim_bundled_imagefs.py'
 
@@ -82,9 +85,6 @@ jobs:
           print(f"Bundled Engine Runtime: {runtime_bytes:,} bytes ({runtime_bytes / 1048576:.2f} MiB)")
           print(f"Total runtime payload in APK: {(imagefs_bytes + runtime_bytes):,} bytes")
           PY
-
-      - name: Report legacy bundled ImageFS payload
-        run: python3 -c 'import json; p="app/src/main/assets/imagefs/manifest.json"; m=json.load(open(p)); print("Bundled ImageFS bytes:", sum(x["size_bytes"] for x in m["assets"].values()))'
 
       - name: Build debug APK
         run: gradle --no-daemon --stacktrace assembleDebug
