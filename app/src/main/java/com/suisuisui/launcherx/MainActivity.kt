@@ -23,6 +23,8 @@ class MainActivity : Activity() {
     private lateinit var installButton: Button
     private lateinit var engineStatus: TextView
     private lateinit var engineInstallButton: Button
+    private lateinit var setupStatus: TextView
+    private lateinit var setupButton: Button
     private var installCancellation: AtomicBoolean? = null
     private var runtimeInstallCancellation: AtomicBoolean? = null
 
@@ -87,6 +89,25 @@ class MainActivity : Activity() {
         }
         runtimeCard.addView(installButton, marginParams(12))
         page.addView(runtimeCard, marginParams(26))
+
+        val setupCard = card()
+        setupCard.addView(label("ENGINE SETUP", 11, Color.rgb(125, 160, 255), true))
+        setupStatus = label(engineSetupStateLabel(), 18, Color.WHITE, true).apply {
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        setupCard.addView(setupStatus)
+        setupCard.addView(label(
+            "Memasang file overlay terverifikasi ke ImageFS dan menyalin template prefix Wine ke area data yang dapat ditulis. Tidak menjalankan shell eksternal.",
+            13, Color.rgb(183, 192, 211), false
+        ))
+        setupButton = Button(this).apply {
+            text = if (engineSetupReady()) "Engine siap untuk tahap integrasi host" else "Siapkan Engine + Prefix"
+            isAllCaps = false
+            isEnabled = !engineSetupReady() && RuntimeProvisioner.installedRuntime(this@MainActivity) != null && imageFsReady()
+            setOnClickListener { startEngineSetup() }
+        }
+        setupCard.addView(setupButton, marginParams(12))
+        page.addView(setupCard, marginParams(16))
 
         val gameCard = card()
         gameCard.addView(label("FOLDER GAME", 11, Color.rgb(125, 160, 255), true))
@@ -168,6 +189,50 @@ class MainActivity : Activity() {
         RuntimeProvisioner.installedRuntime(this)?.let { "Engine Runtime 0.4.0 terpasang" }
             ?: "Engine Runtime belum dipasang"
 
+    private fun engineSetupReady(): Boolean {
+        val imageFs = File(filesDir, "engine/imagefs")
+        val prefix = File(imageFs, "home/xuser/.wine")
+        val overlayMarker = File(imageFs, "usr/bin/engine")
+        return prefix.isDirectory && File(prefix, "system.reg").isFile && overlayMarker.isFile
+    }
+
+    private fun engineSetupStateLabel(): String =
+        if (engineSetupReady()) "Overlay + prefix sudah disiapkan"
+        else "Overlay + prefix belum disiapkan"
+
+    private fun refreshSetupUi() {
+        if (!::setupStatus.isInitialized || !::setupButton.isInitialized) return
+        setupStatus.text = engineSetupStateLabel()
+        setupButton.isEnabled = !engineSetupReady() &&
+            RuntimeProvisioner.installedRuntime(this) != null && imageFsReady()
+        setupButton.text = if (engineSetupReady()) "Setup selesai" else "Siapkan Engine + Prefix"
+    }
+
+    private fun startEngineSetup() {
+        if (RuntimeProvisioner.installedRuntime(this) == null || !imageFsReady()) {
+            setupStatus.text = "Pasang Engine Runtime dan ImageFS terlebih dahulu"
+            return
+        }
+        setupButton.isEnabled = false
+        setupStatus.text = "Memverifikasi overlay dan template prefix…"
+        Thread({
+            try {
+                val result = EngineSetupProvisioner.prepare(this)
+                runOnUiThread {
+                    setupStatus.text = "Overlay " + result.overlayFiles + " file + prefix Wine berhasil disiapkan"
+                    setupButton.text = "Setup selesai"
+                    setupButton.isEnabled = false
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    setupStatus.text = error.message ?: "Persiapan Engine gagal"
+                    setupButton.text = "Coba siapkan lagi"
+                    setupButton.isEnabled = true
+                }
+            }
+        }, "LauncherX-Engine-Setup").start()
+    }
+
     private fun startRuntimeInstall() {
         val active = runtimeInstallCancellation
         if (active != null) {
@@ -197,6 +262,7 @@ class MainActivity : Activity() {
                     engineInstallButton.text = "Engine Runtime sudah terpasang"
                     engineInstallButton.isEnabled = false
                     runtimeInstallCancellation = null
+                    refreshSetupUi()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -238,6 +304,7 @@ class MainActivity : Activity() {
                     installButton.text = "ImageFS sudah terpasang"
                     installButton.isEnabled = false
                     installCancellation = null
+                    refreshSetupUi()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
