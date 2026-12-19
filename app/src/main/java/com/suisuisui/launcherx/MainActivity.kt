@@ -732,7 +732,7 @@ class MainActivity : Activity() {
 
         Thread({
             try {
-                val result = GameFolderImporter(this).import(treeUri, cancellation) { update ->
+                val result = GameFolderImporter(this).importFolder(treeUri, cancellation) { update ->
                     runOnUiThread {
                         status.text = buildString {
                             append(update.phase)
