@@ -25,11 +25,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private enum class Page { GAMES, RUNTIME, SETTINGS }
-    private data class GameEntry(val uri: String, val name: String)
+    private data class GameEntry(
+        val uri: String,
+        val name: String,
+        val executablePath: String? = null,
+        val gameRoot: String? = null
+    )
 
     private val prefs by lazy { getSharedPreferences("launcherx", MODE_PRIVATE) }
     private var page = Page.GAMES
     private var installCancellation: AtomicBoolean? = null
+    private var gameImportCancellation: AtomicBoolean? = null
     private var pendingProgressText = "Siap memasang paket offline."
     private var pendingProgressPercent: Int? = null
 
@@ -49,6 +55,7 @@ class MainActivity : Activity() {
 
     private val chooseGameFile = 4101
     private val chooseGameFolder = 4102
+    private val chooseGameFolderImport = 4103
 
     companion object {
         private const val BG = 0xFF0A1020.toInt()
@@ -176,7 +183,10 @@ class MainActivity : Activity() {
             setPadding(0, dp(3), 0, 0)
         })
         summaryRow.addView(summaryText, LinearLayout.LayoutParams(0, -2, 1f))
-        summaryRow.addView(actionButton("+ Add game", true) { openGamePicker() })
+        summaryRow.addView(actionButton("Import folder", true) { openGameImportPicker() },
+            LinearLayout.LayoutParams(0, dp(46), 1f))
+        summaryRow.addView(actionButton("Add .exe ref", false) { openGamePicker() },
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(8) })
         summary.addView(summaryRow)
         pageContent.addView(summary, margin(0, 0, 0, 14))
 
@@ -193,7 +203,8 @@ class MainActivity : Activity() {
                 "Tambahkan file .exe dari folder game PC kamu. File game tetap berada di penyimpanan yang kamu pilih.",
                 13, MUTED, false
             ).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER })
-            empty.addView(actionButton("Pilih file game", true) { openGamePicker() }, margin(18))
+            empty.addView(actionButton("Import folder game", true) { openGameImportPicker() }, margin(18))
+            empty.addView(actionButton("Tambah referensi .exe", false) { openGamePicker() }, margin(8))
             pageContent.addView(empty)
         } else {
             games.forEachIndexed { index, game ->
@@ -213,7 +224,9 @@ class MainActivity : Activity() {
                     setPadding(dp(8), dp(5), dp(8), dp(5))
                 })
                 gameCard.addView(titleRow)
-                gameCard.addView(text(game.uri, 10, MUTED, false).apply {
+                val gameLocation = game.executablePath?.let { "SALINAN LOKAL • " + it }
+                    ?: "REFERENSI SAF • " + game.uri
+                gameCard.addView(text(gameLocation, 10, MUTED, false).apply {
                     maxLines = 2
                     setPadding(0, dp(10), 0, dp(12))
                 })
@@ -256,18 +269,15 @@ class MainActivity : Activity() {
         pageContent.addView(engineCard, margin(0, 0, 0, 12))
 
         val displayCard = card()
-        displayCard.addView(text("ANDROID X11 DISPLAY", 10, BLUE, true))
-        displayStatus = text("Belum diperiksa", 17, TEXT, true).apply {
+        displayCard.addView(text("ANDROID-NATIVE DISPLAY", 10, BLUE, true))
+        displayStatus = text("Belum terintegrasi", 17, TEXT, true).apply {
             setPadding(0, dp(8), 0, dp(4))
         }
         displayCard.addView(displayStatus)
         displayCard.addView(text(
-            "Memeriksa handshake protokol X11 pada endpoint lokal :0 (127.0.0.1:6000). Pemeriksaan ini hanya mendeteksi server yang sudah berjalan; belum memulai server display.",
+            "LauncherX belum memiliki display server dan native frame renderer tertanam. Endpoint X11 eksternal saja tidak membuktikan output 3D game dapat ditampilkan di Android.",
             12, MUTED, false
         ))
-        displayCard.addView(actionButton("Periksa endpoint X11", false) {
-            checkDisplayEndpoint()
-        }, margin(12))
         pageContent.addView(displayCard, margin(0, 0, 0, 12))
 
         val imageCard = card()
@@ -567,29 +577,56 @@ class MainActivity : Activity() {
         if (RuntimeProvisioner.installedRuntime(this) == null) missing += "Engine Runtime"
         if (!imageFsReady()) missing += "ImageFS"
         if (!EngineSetupProvisioner.isReady(this)) missing += "overlay dan prefix Wine"
+        if (!isImportedGameAvailable(game)) missing += "salinan lokal folder game lengkap"
         if (missing.isNotEmpty()) {
             AlertDialog.Builder(this)
-                .setTitle("Runtime belum siap")
+                .setTitle("Persiapan belum lengkap")
                 .setMessage("Komponen berikut belum siap: " + missing.joinToString(", ") +
-                    ".\n\nBuka Runtime Manager untuk memasangnya.")
+                    ".\n\nImpor folder game lengkap dan siapkan Runtime Manager terlebih dahulu.")
                 .setNegativeButton("Nanti", null)
                 .setPositiveButton("Runtime Manager") { _, _ -> showPage(Page.RUNTIME) }
                 .show()
             return
         }
-        val displayResult = X11DisplayProbe.probe(":0", 350)
-        val displayNote = if (displayResult.ready) {
-            "Endpoint X11 lokal terdeteksi. "
-        } else {
-            "X11 belum siap: ${displayResult.message}. "
-        }
         AlertDialog.Builder(this)
-            .setTitle("Play belum tersedia")
+            .setTitle("Display bridge belum tersedia")
             .setMessage(
-                "Game " + game.name + " sudah terdaftar dan Engine Runtime siap. " + displayNote + "Bridge display tertanam, input controller/touch, pemetaan folder game ke filesystem Linux, dan audio Android belum lengkap. Executable belum akan dijalankan sampai semua jalur tersebut tervalidasi."
+                "Salinan lokal " + game.name + " sudah tersedia. Namun LauncherX belum membundel display server dan native renderer untuk output game 3D, serta bridge input Android dan audio. Engine tidak akan dijalankan sampai jalur tersebut benar-benar tersedia."
             )
             .setPositiveButton("Mengerti", null)
             .show()
+    }
+
+    private fun isImportedGameAvailable(game: GameEntry): Boolean {
+        val executablePath = game.executablePath ?: return false
+        val gameRootPath = game.gameRoot ?: return false
+        return try {
+            val gamesRoot = File(filesDir, "games").canonicalFile.toPath()
+            val gameRoot = File(gameRootPath)
+            val executable = File(executablePath)
+            if (java.nio.file.Files.isSymbolicLink(gameRoot.toPath()) ||
+                java.nio.file.Files.isSymbolicLink(executable.toPath())) return false
+            val rootPath = gameRoot.canonicalFile.toPath()
+            val exePath = executable.canonicalFile.toPath()
+            rootPath.parent == gamesRoot && rootPath.startsWith(gamesRoot) &&
+                exePath.startsWith(rootPath) && java.nio.file.Files.isRegularFile(exePath)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun deleteImportedGameRoot(path: String) {
+        try {
+            val gamesRoot = File(filesDir, "games").canonicalFile
+            val requested = File(path)
+            if (java.nio.file.Files.isSymbolicLink(requested.toPath())) return
+            val candidate = requested.canonicalFile
+            if (candidate.parentFile == gamesRoot && candidate.name.startsWith("game-")) {
+                candidate.deleteRecursively()
+            }
+        } catch (_: Exception) {
+            // Removing a library entry must not crash the launcher.
+        }
     }
 
     private fun openGamePicker() {
@@ -604,6 +641,13 @@ class MainActivity : Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         startActivityForResult(intent, chooseGameFile)
+    }
+
+    private fun openGameImportPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, chooseGameFolderImport)
     }
 
     private fun openGameFolderPicker() {
@@ -641,10 +685,131 @@ class MainActivity : Activity() {
                     prefs.edit().putString("game_tree_uri", uri.toString()).apply()
                     showPage(Page.SETTINGS)
                 }
+                chooseGameFolderImport -> {
+                    prefs.edit().putString("game_tree_uri", uri.toString()).apply()
+                    importGameFolder(uri)
+                }
             }
         } catch (_: SecurityException) {
             Toast.makeText(this, "Izin file/folder tidak dapat disimpan.", Toast.LENGTH_LONG).show()
         }
+    }
+
+
+    private fun importGameFolder(treeUri: Uri) {
+        if (gameImportCancellation != null) return
+        val cancellation = AtomicBoolean(false)
+        gameImportCancellation = cancellation
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(12), dp(22), dp(8))
+        }
+        val status = text("Memindai struktur folder…", 12, MUTED, false)
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+        }
+        panel.addView(status)
+        panel.addView(progressBar, LinearLayout.LayoutParams(-1, dp(8)).apply {
+            topMargin = dp(12)
+        })
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Import folder game")
+            .setView(panel)
+            .setNegativeButton("Batalkan", null)
+            .create()
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                cancellation.set(true)
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
+                status.text = "Membatalkan… file sementara akan dibersihkan."
+            }
+        }
+        dialog.show()
+
+        Thread({
+            try {
+                val result = GameFolderImporter(this).import(treeUri, cancellation) { update ->
+                    runOnUiThread {
+                        status.text = buildString {
+                            append(update.phase)
+                            if (update.totalFiles > 0) {
+                                append(" • ")
+                                append(update.completedFiles)
+                                append("/")
+                                append(update.totalFiles)
+                                append(" file")
+                            }
+                            append(" • ")
+                            append(update.copiedBytes / (1024L * 1024L))
+                            append(" MiB")
+                            if (update.currentPath.isNotBlank()) {
+                                append("\n")
+                                append(update.currentPath)
+                            }
+                        }
+                        if (update.totalBytes != null && update.totalBytes > 0L) {
+                            progressBar.isIndeterminate = false
+                            progressBar.progress = ((update.copiedBytes * 100L) / update.totalBytes)
+                                .toInt().coerceIn(0, 99)
+                        } else {
+                            progressBar.isIndeterminate = true
+                        }
+                    }
+                }
+                runOnUiThread {
+                    gameImportCancellation = null
+                    dialog.dismiss()
+                    showImportedExecutables(result)
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    gameImportCancellation = null
+                    dialog.dismiss()
+                    val message = if (cancellation.get()) "Impor dibatalkan."
+                        else error.message ?: "Impor folder game gagal."
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "LauncherX-Game-Folder-Import").start()
+    }
+
+    private fun showImportedExecutables(result: GameFolderImporter.Result) {
+        val choices = result.relativeExecutablePaths.toTypedArray()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Pilih executable utama")
+            .setMessage(
+                result.folderName + " • " +
+                    (result.copiedBytes / (1024L * 1024L)) + " MiB disalin ke penyimpanan privat."
+            )
+            .setItems(choices) { _, which ->
+                val executable = result.executables[which]
+                val relativePath = result.relativeExecutablePaths[which]
+                val key = "import:" + result.directory.name + ":" + relativePath
+                val games = loadGames().toMutableList()
+                games.removeAll { it.uri == key }
+                games += GameEntry(
+                    key,
+                    executable.name,
+                    executable.absolutePath,
+                    result.directory.absolutePath
+                )
+                saveGames(games)
+                showPage(Page.GAMES)
+                Toast.makeText(this, "Folder game berhasil diimpor", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Hapus salinan") { _, _ ->
+                deleteImportedGameRoot(result.directory.absolutePath)
+            }
+            .setOnCancelListener {
+                deleteImportedGameRoot(result.directory.absolutePath)
+            }
+            .create()
+        dialog.show()
     }
 
     private fun queryDisplayName(uri: Uri): String {
@@ -665,7 +830,16 @@ class MainActivity : Activity() {
                     val item = json.getJSONObject(i)
                     val uri = item.optString("uri")
                     val name = item.optString("name")
-                    if (uri.isNotBlank() && name.isNotBlank()) add(GameEntry(uri, name))
+                    if (uri.isNotBlank() && name.isNotBlank()) {
+                        add(
+                            GameEntry(
+                                uri,
+                                name,
+                                item.optString("executablePath").takeIf { it.isNotBlank() },
+                                item.optString("gameRoot").takeIf { it.isNotBlank() }
+                            )
+                        )
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -676,14 +850,21 @@ class MainActivity : Activity() {
     private fun saveGames(games: List<GameEntry>) {
         val json = JSONArray()
         games.forEach { game ->
-            json.put(JSONObject().put("uri", game.uri).put("name", game.name))
+            val item = JSONObject().put("uri", game.uri).put("name", game.name)
+            game.executablePath?.let { item.put("executablePath", it) }
+            game.gameRoot?.let { item.put("gameRoot", it) }
+            json.put(item)
         }
         prefs.edit().putString("games_json", json.toString()).apply()
     }
 
     private fun confirmRemoveGame(game: GameEntry) {
         val remove = {
-            saveGames(loadGames().filterNot { it.uri == game.uri })
+            val remaining = loadGames().filterNot { it.uri == game.uri }
+            saveGames(remaining)
+            if (game.gameRoot != null && remaining.none { it.gameRoot == game.gameRoot }) {
+                deleteImportedGameRoot(game.gameRoot)
+            }
             showPage(Page.GAMES)
         }
         if (!prefs.getBoolean("confirm_remove_game", true)) {
