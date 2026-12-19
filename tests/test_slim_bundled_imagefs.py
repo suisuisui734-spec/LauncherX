@@ -61,6 +61,13 @@ class SafeImageFsSlimmingTests(unittest.TestCase):
             add_directory(archive, "usr/lib")
             add_file(archive, "usr/lib/libkeep.so", library, 0o755)
             add_file(archive, "usr/lib/libunused.a", b"static archive" * 100)
+            add_directory(archive, "system")
+            add_directory(archive, "system/lib64")
+            add_file(archive, "system/lib64/libc.so", b"guest-root libc payload")
+            absolute_link = tarfile.TarInfo("usr/lib/libc.so")
+            absolute_link.type = tarfile.SYMTYPE
+            absolute_link.linkname = "/system/lib64/libc.so"
+            archive.addfile(absolute_link)
             add_directory(archive, "usr/bin")
             runtime_link = tarfile.TarInfo("usr/bin/libkeep.so")
             runtime_link.type = tarfile.SYMTYPE
@@ -127,6 +134,9 @@ class SafeImageFsSlimmingTests(unittest.TestCase):
                 self.assertNotIn("usr/share/man/man1/manual.bin", members)
                 self.assertNotIn("usr/lib/libunused.a", members)
                 self.assertIn("usr/lib/libkeep.so", members)
+                self.assertIn("usr/lib/libc.so", members)
+                self.assertEqual(members["usr/lib/libc.so"].linkname, "/system/lib64/libc.so")
+                self.assertIn("system/lib64/libc.so", members)
                 self.assertIn("usr/bin/libkeep.so", members)
                 self.assertIn("usr/share/locale/en/app.mo", members)
                 self.assertEqual(archive.extractfile(members["usr/lib/libkeep.so"]).read(), contents["library"])
@@ -138,6 +148,19 @@ class SafeImageFsSlimmingTests(unittest.TestCase):
             path = Path(temporary) / "unsafe.txz"
             with tarfile.open(path, "w:xz") as archive:
                 add_file(archive, "../escape", b"must not escape")
+            before = slimmer.sha256_file(path)
+            with self.assertRaises(slimmer.SlimError):
+                slimmer.slim_base_archive(path)
+            self.assertEqual(slimmer.sha256_file(path), before)
+
+    def test_absolute_symlink_that_escapes_guest_root_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "unsafe-link.txz"
+            with tarfile.open(path, "w:xz") as archive:
+                link = tarfile.TarInfo("usr/lib/escape")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "/../../outside"
+                archive.addfile(link)
             before = slimmer.sha256_file(path)
             with self.assertRaises(slimmer.SlimError):
                 slimmer.slim_base_archive(path)
