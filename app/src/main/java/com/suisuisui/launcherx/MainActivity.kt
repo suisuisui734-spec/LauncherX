@@ -12,11 +12,18 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.os.Handler
+import android.os.Looper
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("launcherx", MODE_PRIVATE) }
     private lateinit var folderStatus: TextView
     private val chooseGameFolder = 4101
+    private lateinit var runtimeStatus: TextView
+    private lateinit var installButton: Button
+    private var installCancellation: AtomicBoolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,13 +51,21 @@ class MainActivity : Activity() {
 
         val runtimeCard = card()
         runtimeCard.addView(label("ENGINE RUNTIME", 11, Color.rgb(125, 160, 255), true))
-        runtimeCard.addView(label("Belum dipasang", 21, Color.WHITE, true).apply {
+        runtimeStatus = label(runtimeStateLabel(), 21, Color.WHITE, true).apply {
             setPadding(0, dp(8), 0, dp(4))
-        })
+        }
+        runtimeCard.addView(runtimeStatus)
         runtimeCard.addView(label(
-            "Runtime Lite tersedia di repository Engine, tetapi installer Android dan bridge perangkat belum terintegrasi.",
+            "ImageFS Bionic dipasang langsung di penyimpanan privat aplikasi. Unduhan memakai HTTPS; arsip diperiksa sebelum aktivasi.",
             13, Color.rgb(183, 192, 211), false
         ))
+        installButton = Button(this).apply {
+            text = if (imageFsReady()) "ImageFS sudah terpasang" else "Pasang ImageFS"
+            isAllCaps = false
+            isEnabled = !imageFsReady()
+            setOnClickListener { startImageFsInstall() }
+        }
+        runtimeCard.addView(installButton, marginParams(12))
         page.addView(runtimeCard, marginParams(26))
 
         val gameCard = card()
