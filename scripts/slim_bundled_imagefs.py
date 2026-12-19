@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely remove build/documentation-only regular files from the Bionic base archive.
+"""Safely remove installer-pruned files and links from the Bionic base archive.
 
 Only paths already removed by LauncherX after extraction are candidates. The
 extras.tzst archive is never rewritten. The original base archive is retained
@@ -357,7 +357,7 @@ def slim_base_archive(path):
             "after_size": before_size,
             "before_sha256": before_sha,
             "after_sha256": before_sha,
-            "removed_files": 0,
+            "removed_entries": 0,
             "removed_uncompressed_bytes": 0,
             "retained_entries": len(metadata),
             "result": "no-prunable-files",
@@ -382,9 +382,9 @@ def slim_base_archive(path):
                 "after_size": before_size,
                 "before_sha256": before_sha,
                 "after_sha256": before_sha,
-                "removed_files": 0,
+                "removed_entries": 0,
                 "removed_uncompressed_bytes": 0,
-                "candidate_files": len(candidates),
+                "candidate_entries": len(candidates),
                 "candidate_uncompressed_bytes": removed_bytes,
                 "retained_entries": len(retained_metadata),
                 "result": "original-kept-repacked-archive-not-smaller",
@@ -396,7 +396,7 @@ def slim_base_archive(path):
             "after_size": after_size,
             "before_sha256": before_sha,
             "after_sha256": after_sha,
-            "removed_files": len(candidates),
+            "removed_entries": len(candidates),
             "removed_uncompressed_bytes": removed_bytes,
             "retained_entries": len(retained_metadata),
             "result": "optimized-and-verified",
@@ -427,7 +427,7 @@ def main():
     base_result = slim_base_archive(base_path)
     print(
         f"{BASE_NAME}: {base_result['before_size']:,} -> {base_result['after_size']:,} bytes; "
-        f"removed {base_result['removed_files']} regular files; "
+        f"removed {base_result['removed_entries']} non-directory entries; "
         f"result={base_result['result']}",
         flush=True,
     )
