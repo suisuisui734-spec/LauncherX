@@ -154,7 +154,7 @@ def main():
     manifest["slimming"] = {"profile": "bionic-runtime-safe-v1", "before_bytes": total_before,
                             "after_bytes": total_after,
                             "reduction_percent": round((total_before-total_after)*100/total_before, 2) if total_before else 0}
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\\n")
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"ImageFS payload: {total_before:,} -> {total_after:,} bytes "
           f"({manifest['slimming']['reduction_percent']}% reduction)")
 if __name__ == "__main__":
