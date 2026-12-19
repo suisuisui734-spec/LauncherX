@@ -71,18 +71,6 @@ object RuntimeProvisioner {
             throw InstallException("Direktori Engine tidak aman.")
         }
 
-        val bundledManifest = readBundledManifest(context.assets)
-        val requiredFreeBytes = EXPECTED_ARCHIVE_BYTES +
-            bundledManifest.expandedSizeBytes + 128L * 1024 * 1024
-        val availableBytes = StatFs(parent.absolutePath).availableBytes
-        if (availableBytes < requiredFreeBytes) {
-            throw InstallException(
-                "Ruang penyimpanan tidak cukup untuk Engine Runtime. " +
-                    "Dibutuhkan sekitar ${requiredFreeBytes / (1024 * 1024)} MiB; " +
-                    "tersedia ${availableBytes / (1024 * 1024)} MiB."
-            )
-        }
-
         val destination = File(parent, DESTINATION_NAME)
         if (destination.exists() || Files.isSymbolicLink(destination.toPath())) {
             try {
@@ -101,6 +89,18 @@ object RuntimeProvisioner {
                     throw InstallException("Runtime lama tidak valid dan tidak dapat dipindahkan untuk perbaikan.", error)
                 }
             }
+        }
+
+        val bundledManifest = readBundledManifest(context.assets)
+        val requiredFreeBytes = EXPECTED_ARCHIVE_BYTES +
+            bundledManifest.expandedSizeBytes + 128L * 1024 * 1024
+        val availableBytes = StatFs(parent.absolutePath).availableBytes
+        if (availableBytes < requiredFreeBytes) {
+            throw InstallException(
+                "Ruang penyimpanan tidak cukup untuk Engine Runtime. " +
+                    "Dibutuhkan sekitar ${requiredFreeBytes / (1024 * 1024)} MiB; " +
+                    "tersedia ${availableBytes / (1024 * 1024)} MiB."
+            )
         }
 
         val cache = File(context.cacheDir, "engine-runtime").apply { mkdirs() }
