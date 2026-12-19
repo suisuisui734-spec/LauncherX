@@ -1,0 +1,139 @@
+package com.suisuisui.launcherx
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+class MainActivity : Activity() {
+    private val prefs by lazy { getSharedPreferences("launcherx", MODE_PRIVATE) }
+    private lateinit var folderStatus: TextView
+    private val chooseGameFolder = 4101
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.rgb(11, 16, 32)
+        window.navigationBarColor = Color.rgb(11, 16, 32)
+        render()
+    }
+
+    private fun render() {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(28), dp(22), dp(24))
+            setBackgroundColor(Color.rgb(11, 16, 32))
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(page)
+        }
+
+        page.addView(label("LAUNCHER X  /  ANDROID", 12, Color.rgb(125, 160, 255), true))
+        page.addView(label("PC games.\nOn Android.", 34, Color.WHITE, true).apply {
+            setPadding(0, dp(18), 0, dp(8))
+        })
+        page.addView(label("ARM64 runtime host • Mali-first device policy", 14, Color.rgb(166, 178, 202), false))
+
+        val runtimeCard = card()
+        runtimeCard.addView(label("ENGINE RUNTIME", 11, Color.rgb(125, 160, 255), true))
+        runtimeCard.addView(label("Belum dipasang", 21, Color.WHITE, true).apply {
+            setPadding(0, dp(8), 0, dp(4))
+        })
+        runtimeCard.addView(label(
+            "Runtime Lite tersedia di repository Engine, tetapi installer Android dan bridge perangkat belum terintegrasi.",
+            13, Color.rgb(183, 192, 211), false
+        ))
+        page.addView(runtimeCard, marginParams(26))
+
+        val gameCard = card()
+        gameCard.addView(label("FOLDER GAME", 11, Color.rgb(125, 160, 255), true))
+        folderStatus = label(savedFolderLabel(), 14, Color.WHITE, false).apply {
+            setPadding(0, dp(10), 0, dp(12))
+        }
+        gameCard.addView(folderStatus)
+        val chooseButton = Button(this).apply {
+            text = "Pilih folder game"
+            isAllCaps = false
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                }
+                startActivityForResult(intent, chooseGameFolder)
+            }
+        }
+        gameCard.addView(chooseButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        ))
+        page.addView(gameCard, marginParams(16))
+
+        val launchButton = Button(this).apply {
+            text = "Runtime belum siap"
+            isAllCaps = false
+            isEnabled = false
+        }
+        page.addView(launchButton, marginParams(18))
+        page.addView(label(
+            "Tahap berikutnya: pemasangan runtime terverifikasi, ImageFS native, display, input, audio, dan pemeriksaan Vulkan. Tombol mulai game akan aktif setelah seluruh prasyarat nyata tersedia.",
+            12, Color.rgb(145, 157, 180), false
+        ).apply { setPadding(2, dp(22), 2, 0) })
+        setContentView(scroll)
+    }
+
+    @Deprecated("Deprecated by Android, retained for broad API compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != chooseGameFolder || resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        try {
+            contentResolver.takePersistableUriPermission(uri, flags)
+            prefs.edit().putString("game_tree_uri", uri.toString()).apply()
+            folderStatus.text = uri.lastPathSegment ?: "Folder game dipilih"
+        } catch (_: SecurityException) {
+            folderStatus.text = "Izin folder tidak dapat disimpan"
+        }
+    }
+
+    private fun savedFolderLabel(): String {
+        val saved = prefs.getString("game_tree_uri", null)
+        return if (saved == null) "Belum ada folder yang dipilih"
+        else Uri.parse(saved).lastPathSegment ?: "Folder game tersimpan"
+    }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        background = GradientDrawable().apply {
+            setColor(Color.rgb(22, 30, 52))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.rgb(43, 57, 88))
+        }
+    }
+
+    private fun label(text: String, size: Int, color: Int, bold: Boolean) =
+        TextView(this).apply {
+            this.text = text
+            textSize = size.toFloat()
+            setTextColor(color)
+            typeface = if (bold) Typeface.create("sans-serif", Typeface.BOLD)
+            else Typeface.create("sans-serif", Typeface.NORMAL)
+            gravity = Gravity.START
+        }
+
+    private fun marginParams(top: Int) = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { topMargin = dp(top) }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}
