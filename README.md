@@ -15,11 +15,13 @@ Android host foundation (not game-ready yet):
 - SAF folder picker with persisted access permission for the selected game directory.
 - Android-native ImageFS provisioner for the pinned Bionic base and extras archives.
 - In-process XZ and Zstandard decompression; no shell, Python, Termux, or root dependency.
+- Conservative post-extraction ImageFS slimming: removes documentation, man/info pages, development headers, debug data, package metadata, build caches, static archives, and libtool metadata.
+- Preserves runtime shared libraries, executables, locale data, fonts, certificates, Vulkan data, and game/runtime assets; optimization details are recorded in ImageFS provenance.
 - HTTPS host/redirect allow-list, download-size limits, SHA-256 provenance, bounded extraction, path/link checks, cancellation, staging, and atomic activation.
 - ImageFS install progress and cancel controls in the launcher UI.
 - Game launch remains disabled until runtime overlay, prefix, display/input/audio bridges, and diagnostics are integrated.
 
-Not implemented or device-validated yet: runtime archive installation, Engine ImageFS doctor integration, Wine prefix setup, display server, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. A successful APK build does not prove the ImageFS archives install correctly on a physical Android device.
+Not implemented or device-validated yet: runtime archive installation, Engine ImageFS doctor integration, Wine prefix setup, display server, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. ImageFS slimming is conservative and has not yet been validated against a real game workload; the first CI build validates compilation only. A successful APK build does not prove the ImageFS archives install correctly on a physical Android device.
 
 ## Build
 
