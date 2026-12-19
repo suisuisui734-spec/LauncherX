@@ -12,8 +12,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.os.Handler
-import android.os.Looper
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
