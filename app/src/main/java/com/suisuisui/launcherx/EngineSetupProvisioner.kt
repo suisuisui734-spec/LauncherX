@@ -239,6 +239,20 @@ object EngineSetupProvisioner {
         }
     }
 
+    private fun migrateLegacyZDrive(prefix: File, imageFsRoot: File) {
+        val z = File(prefix, "dosdevices/z:")
+        if (!Files.isSymbolicLink(z.toPath())) return
+        val current = Files.readSymbolicLink(z.toPath()).toString()
+        if (current == "/") {
+            // Earlier builds copied the guest-root link literally to Android's
+            // host root. Rebase this known prefix link safely within ImageFS.
+            Files.delete(z.toPath())
+            val relative = z.parentFile.toPath().toAbsolutePath().normalize()
+                .relativize(imageFsRoot.toPath().toAbsolutePath().normalize())
+            Files.createSymbolicLink(z.toPath(), relative)
+        }
+    }
+
     private fun validatePrefix(prefix: File, imageFsRoot: File, resolvedAt: File = prefix) {
         if (!prefix.isDirectory || Files.isSymbolicLink(prefix.toPath())) throw SetupException("Prefix Wine tidak valid.")
         listOf("system.reg", "user.reg", "userdef.reg").forEach {
