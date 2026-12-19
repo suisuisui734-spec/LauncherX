@@ -80,7 +80,8 @@ object EngineSetupProvisioner {
             copyPrefix(sourcePrefix, targetPrefix, imageFs, templateChecksums, cancellation, onProgress)
             validatePrefix(targetPrefix, imageFs)
         } else {
-            validatePrefix(targetPrefix)
+            migrateLegacyZDrive(targetPrefix, imageFs)
+            validatePrefix(targetPrefix, imageFs)
         }
 
         checkCancelled(cancellation)
