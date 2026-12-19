@@ -283,6 +283,7 @@ object RuntimeProvisioner {
         onProgress: (Progress) -> Unit
     ) {
         val pendingLinks = mutableListOf<PendingLink>()
+        val directoryModes = LinkedHashMap<String, Int>()
         val seen = HashSet<String>()
         val raw = BufferedInputStream(archive.inputStream(), BUFFER)
         val decompressed = ZstdCompressorInputStream(raw)
@@ -324,9 +325,9 @@ object RuntimeProvisioner {
                         if (!target.exists() && !target.mkdirs()) {
                             throw InstallException("Tidak bisa membuat direktori runtime: $name")
                         }
-                        target.setReadable(entry.mode and 0x124 != 0, false)
-                        target.setWritable(entry.mode and 0x92 != 0, true)
-                        target.setExecutable(entry.mode and 0x49 != 0, false)
+                        // Apply directory modes after all descendants are written;
+                        // upstream may mark some directories read-only.
+                        directoryModes[name] = entry.mode
                     }
                     regular -> {
                         val size = entry.size
@@ -352,9 +353,9 @@ object RuntimeProvisioner {
                                 budget.bytes += count
                             }
                         }
-                        target.setReadable(entry.mode and 0x124 != 0, false)
-                        target.setWritable(entry.mode and 0x92 != 0, true)
-                        target.setExecutable(entry.mode and 0x49 != 0, false)
+                        target.setReadable((entry.mode and 0x124) != 0, false)
+                        target.setWritable((entry.mode and 0x92) != 0, true)
+                        target.setExecutable((entry.mode and 0x49) != 0, false)
                     }
                     symbolic -> pendingLinks += PendingLink(name, entry.linkName, false)
                     hard -> pendingLinks += PendingLink(name, entry.linkName, true)
@@ -404,6 +405,14 @@ object RuntimeProvisioner {
                 }
             }
             Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(link.target))
+        }
+
+        for ((name, mode) in directoryModes.entries.sortedByDescending { it.key.count { char -> char == '/' } }) {
+            checkCancelled(cancellation)
+            val directory = File(root, name)
+            directory.setReadable((mode and 0x124) != 0, false)
+            directory.setWritable((mode and 0x92) != 0, true)
+            directory.setExecutable((mode and 0x49) != 0, false)
         }
     }
 
