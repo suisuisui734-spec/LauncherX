@@ -26,13 +26,29 @@ def canonical(name):
     if any(p in ("", ".", "..") for p in parts):
         raise RuntimeError(f"Unsafe/non-canonical tar path: {name!r}")
     return "/".join(parts)
-def open_reader(path, zstd):
-    if not zstd:
+def open_reader(path, use_zstd):
+    if not use_zstd:
         stream = lzma.open(path, "rb")
         return stream, tarfile.open(fileobj=stream, mode="r|")
     source = open(path, "rb")
-    reader = zstandard.ZstdDecompressor().stream_reader(source)
+    # The upstream .tzst payload may contain concatenated Zstandard frames.
+    # Without read_across_frames, the first frame boundary looks like EOF to
+    # tarfile and can truncate a member while it is being copied.
+    reader = zstandard.ZstdDecompressor().stream_reader(
+        source, read_across_frames=True, closefd=False
+    )
     return (source, reader), tarfile.open(fileobj=reader, mode="r|")
+
+def close_reader(resources, tar):
+    try:
+        tar.close()
+    finally:
+        if isinstance(resources, tuple):
+            # Close the decompressor before its underlying file.
+            for item in reversed(resources):
+                item.close()
+        else:
+            resources.close()
 
 def is_under(path, prefix):
     return path == prefix or path.startswith(prefix + "/")
@@ -50,12 +66,7 @@ def slim(path, use_zstd):
                 raise RuntimeError(f"Unsupported special archive entry: {name}")
             entries[name] = (member.type, member.linkname if (member.issym() or member.islnk()) else "")
     finally:
-        tar.close()
-        if isinstance(resources, tuple):
-            for item in resources:
-                item.close()
-        else:
-            resources.close()
+        close_reader(resources, tar)
 
     symlink_roots = {name for name, (kind, _) in entries.items() if kind == tarfile.SYMTYPE}
     candidates = set()
@@ -112,12 +123,7 @@ def slim(path, use_zstd):
             out_tar.close()
             raw_out.close()
     finally:
-        tar.close()
-        if isinstance(resources, tuple):
-            for item in resources:
-                item.close()
-        else:
-            resources.close()
+        close_reader(resources, tar)
 
     # Validate that the rewritten archive is readable and has no duplicate paths.
     resources, check_tar = open_reader(temp, use_zstd)
@@ -127,12 +133,7 @@ def slim(path, use_zstd):
             canonical(member.name)
             kept += 1
     finally:
-        check_tar.close()
-        if isinstance(resources, tuple):
-            for item in resources:
-                item.close()
-        else:
-            resources.close()
+        close_reader(resources, check_tar)
     before = path.stat().st_size
     after = temp.stat().st_size
     temp.replace(path)
@@ -144,7 +145,11 @@ def main():
     total_before = total_after = 0
     for name in ("imagefs_bionic.txz", "extras.tzst"):
         path = ROOT / name
-        before, after, removed, kept = slim(path, name.endswith(".tzst"))
+        print(f"Processing {name}...", flush=True)
+        try:
+            before, after, removed, kept = slim(path, name.endswith(".tzst"))
+        except Exception as error:
+            raise RuntimeError(f"{name} processing failed: {error}") from error
         digest = hashlib.sha256()
         with path.open("rb") as archive_stream:
             for chunk in iter(lambda: archive_stream.read(1024 * 1024), b""):
