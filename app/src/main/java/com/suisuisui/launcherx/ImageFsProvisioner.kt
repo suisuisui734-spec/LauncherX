@@ -13,7 +13,6 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.time.Instant
@@ -213,7 +212,6 @@ object ImageFsProvisioner {
     ) {
         val pendingLinks = mutableListOf<PendingLink>()
         val seen = HashSet<String>()
-        val kinds = HashMap<String, Boolean>()
         val raw = BufferedInputStream(archiveFile.inputStream(), BUFFER)
         val decompressed = if (extras) ZstdCompressorInputStream(raw) else XZCompressorInputStream(raw, true)
         TarArchiveInputStream(BufferedInputStream(decompressed, BUFFER)).use { tar ->
@@ -222,15 +220,15 @@ object ImageFsProvisioner {
             while (entry != null) {
                 checkCancelled(cancellation)
                 budget.entries++
-                if (seen.size > MAX_MEMBERS) throw InstallException("Archive contains too many entries.")
                 val name = canonical(entry.name)
-                if (!seen.add(name)) throw InstallException("Duplicate archive path: $name")
+                if (name in seen) throw InstallException("Duplicate archive path: $name")
+                if (seen.size >= MAX_MEMBERS) throw InstallException("Archive contains too many entries.")
+                seen.add(name)
                 val isDir = entry.isDirectory
                 val isFile = entry.isFile
                 val isSym = entry.isSymbolicLink
                 val isHard = entry.isLink
                 if (!(isDir || isFile || isSym || isHard)) throw InstallException("Unsupported special archive entry: $name")
-                kinds[name] = isDir
                 val target = File(root, name)
                 ensureSafeParents(root, target.parentFile)
                 if (extras && (target.exists() || Files.isSymbolicLink(target.toPath()))) {
