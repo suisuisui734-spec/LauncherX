@@ -164,7 +164,7 @@ object EngineSetupProvisioner {
             validatePrefix(stagedWine)
             verifyChecksums(staging, checksums)
             if (target.exists() || Files.isSymbolicLink(target.toPath())) throw SetupException("Prefix muncul saat pemasangan.")
-            Files.move(stagedWine, target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            Files.move(stagedWine.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         } catch (e: Exception) {
             staging.deleteRecursively()
             if (e is SetupException) throw e
