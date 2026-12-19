@@ -65,8 +65,7 @@ object EngineSetupProvisioner {
         val targetPrefix = File(prefixParent, ".wine")
         if (!targetPrefix.exists() && !Files.isSymbolicLink(targetPrefix.toPath())) {
             verifyChecksums(template, templateChecksums)
-            copyPrefix(sourcePrefix, targetPrefix)
-            verifyChecksums(prefixParent, File(templateChecksums.absolutePath))
+            copyPrefix(sourcePrefix, targetPrefix, templateChecksums)
             validatePrefix(targetPrefix)
         } else {
             validatePrefix(targetPrefix)
@@ -128,7 +127,7 @@ object EngineSetupProvisioner {
         return installed
     }
 
-    private fun copyPrefix(source: File, target: File) {
+    private fun copyPrefix(source: File, target: File, checksums: File) {
         if (!source.isDirectory || Files.isSymbolicLink(source.toPath())) throw SetupException("Template prefix tidak valid.")
         val parent = target.parentFile ?: throw SetupException("Lokasi prefix tidak valid.")
         ensureRealDirectory(parent.parentFile ?: throw SetupException("Parent prefix tidak valid."), parent)
@@ -163,6 +162,7 @@ object EngineSetupProvisioner {
                 }
             })
             validatePrefix(stagedWine)
+            verifyChecksums(staging, checksums)
             if (target.exists() || Files.isSymbolicLink(target.toPath())) throw SetupException("Prefix muncul saat pemasangan.")
             Files.move(stagedWine, target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         } catch (e: Exception) {
@@ -229,10 +229,15 @@ object EngineSetupProvisioner {
 
     private fun safeChild(root: File, relative: String): File {
         validateRelative(relative)
-        val base = root.canonicalFile.toPath()
-        val child = File(root, relative).canonicalFile.toPath()
+        val base = root.absoluteFile.toPath().normalize()
+        val child = base.resolve(relative).normalize()
         if (!child.startsWith(base)) throw SetupException("Path keluar dari direktori yang diizinkan.")
-        return File(child.toFile().absolutePath)
+        var cursor = base
+        for (part in base.relativize(child)) {
+            cursor = cursor.resolve(part)
+            if (Files.isSymbolicLink(cursor)) throw SetupException("Path melewati symlink: $relative")
+        }
+        return child.toFile()
     }
 
     private fun ensureParents(root: File, parent: File) {
