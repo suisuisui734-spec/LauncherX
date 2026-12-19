@@ -125,6 +125,53 @@ class MainActivity : Activity() {
         else Uri.parse(saved).lastPathSegment ?: "Folder game tersimpan"
     }
 
+    private fun imageFsReady(): Boolean =
+        File(filesDir, "engine/imagefs/engine-imagefs-provenance.json").isFile
+
+    private fun runtimeStateLabel(): String =
+        if (imageFsReady()) "ImageFS terpasang" else "ImageFS belum dipasang"
+
+    private fun startImageFsInstall() {
+        val active = installCancellation
+        if (active != null) {
+            active.set(true)
+            runtimeStatus.text = "Membatalkan pemasangan…"
+            installButton.isEnabled = false
+            return
+        }
+        val cancellation = AtomicBoolean(false)
+        installCancellation = cancellation
+        installButton.text = "Batalkan pemasangan"
+        installButton.isEnabled = true
+        runtimeStatus.text = "Menyiapkan pemasangan ImageFS…"
+        Thread({
+            try {
+                val result = ImageFsProvisioner.install(this, cancellation = cancellation) { progress ->
+                    runOnUiThread {
+                        val percent = progress.percent?.let { " • $it%" } ?: ""
+                        val bytes = if (progress.bytesReceived > 0) {
+                            " • ${progress.bytesReceived / (1024 * 1024)} MiB"
+                        } else ""
+                        runtimeStatus.text = "${progress.phase}$percent$bytes"
+                    }
+                }
+                runOnUiThread {
+                    runtimeStatus.text = "ImageFS terpasang dan tervalidasi"
+                    installButton.text = "ImageFS sudah terpasang"
+                    installButton.isEnabled = false
+                    installCancellation = null
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    runtimeStatus.text = error.message ?: "Pemasangan ImageFS gagal"
+                    installButton.text = "Coba lagi"
+                    installButton.isEnabled = true
+                    installCancellation = null
+                }
+            }
+        }, "LauncherX-ImageFS").start()
+    }
+
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(18), dp(18), dp(18))
