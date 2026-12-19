@@ -283,9 +283,9 @@ object ImageFsProvisioner {
     ) {
         val pendingLinks = mutableListOf<PendingLink>()
         val seen = HashSet<String>()
-        var lastStorageCheckBytes = 0L
         val storageCheckInterval = 64L * 1024 * 1024
         val storageReserve = 96L * 1024 * 1024
+        var lastStorageCheckBytes = -storageCheckInterval
         val raw = BufferedInputStream(archiveFile.inputStream(), BUFFER)
         val decompressed = if (extras) ZstdCompressorInputStream(raw) else XZCompressorInputStream(raw, true)
         TarArchiveInputStream(BufferedInputStream(decompressed, BUFFER)).use { tar ->
