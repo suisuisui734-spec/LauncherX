@@ -13,16 +13,17 @@ LauncherX is not a Winlator fork or re-skin. It owns Android lifecycle, storage 
 Android host foundation (not game-ready yet):
 - Native Android application module and CI debug-APK build.
 - SAF folder picker with persisted access permission for the selected game directory.
-- ImageFS Bionic base and extras archives are downloaded during CI and bundled directly inside the APK assets. First launch extracts the bundled archives into app-private storage; no post-install ImageFS download is required.
-- Android-native Engine runtime installer: discovers the pinned public GitHub Release asset, downloads the runtime and SHA-256 checksum, verifies the archive before extraction, rejects unsafe tar paths/types/links, and atomically activates the immutable runtime bundle.
-- Engine runtime is installed separately from ImageFS; only Engine Runtime (~77.3 MiB compressed) remains a separate download. The Bionic ImageFS archives are bundled in the APK.
+- ImageFS Bionic base and extras archives plus the pinned Engine Runtime 0.4.0 archive are downloaded and checksum-verified during CI, then bundled directly inside the APK assets. First setup extracts them into app-private storage; no post-install runtime or ImageFS download is required.
+- Android-native Engine runtime installer: copies the pinned archive from APK assets, checks its pinned SHA-256, rejects unsafe tar paths/types/links, and atomically activates the immutable runtime bundle. It supports safe hardlinks, harmless root tar headers, and recovery of an incomplete app-owned runtime directory.
+- Engine Runtime and both ImageFS archives are bundled in one APK. The runtime archive is stored without APK recompression and verified again at install time.
 - In-process XZ and Zstandard decompression; no shell, Python, Termux, or root dependency.
 - ImageFS slimming is aligned with the installer's existing cleanup rules: CI repacks only the Bionic base archive and removes regular files/links under documentation, headers, source, debug, pkg-config, and cache trees plus static `.a`/`.la` files under `usr/lib`. It keeps shared libraries, executables, locales, graphics data, fonts, certificates, and game/runtime assets. The repacked archive is validated end-to-end, including retained file hashes and metadata; if it is not smaller, CI keeps the original bytes. The `extras.tzst` archive is always preserved byte-for-byte.
 - CI-only HTTPS host/redirect allow-list for bundled payload acquisition, SHA-256 provenance, bounded extraction, path/link checks, cancellation, staging, and atomic activation.
-- Bundled ImageFS extraction progress and cancel controls in the launcher UI.
-- Game launch remains disabled until runtime overlay, prefix, display/input/audio bridges, and diagnostics are integrated.
+- Three-page launcher UI: Games library, Runtime Manager, and Settings. The library imports `.exe` references through Android's Storage Access Framework; removing an entry does not delete the original game file.
+- One-tap Install/Repair flow provisions the bundled Engine Runtime, ImageFS, Box64 overlay, and Wine prefix with progress and cancellation.
+- Play actions are visible for every library entry, but they report the remaining host-bridge requirements instead of claiming to launch a game. X11 display, touch/controller input, and Android audio bridges are still not implemented.
 
-Not implemented or device-validated yet: Engine ImageFS doctor integration on Android, Wine prefix setup, display server, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. The first end-to-end bundled ImageFS extraction has not yet been device-validated. ImageFS slimming is conservative and has not yet been validated against a real game workload. Actual size reduction is measured on-device during installation and stored in `engine-imagefs-provenance.json`. A successful APK build does not prove the bundled archives install correctly on a physical Android device.
+Not implemented or device-validated yet: Android display server lifecycle, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. The combined on-device installation and Wine prefix migration still require physical-device validation. ImageFS slimming is conservative and has not yet been validated against a real game workload. Actual size reduction is measured on-device during installation and stored in `engine-imagefs-provenance.json`. A successful APK build does not prove the bundled archives install correctly on a physical Android device.
 
 ## Build
 
