@@ -290,6 +290,19 @@ internal class GameFolderImporter(private val context: Context) {
         if (!root.isDirectory || root.canonicalFile.parentFile != expectedParent) {
             throw IOException("Lokasi penyimpanan game privat tidak valid.")
         }
+        // Remove incomplete staging trees left behind by process death or force-stop.
+        root.listFiles()?.filter { it.name.startsWith(".staging-") }?.forEach { stale ->
+            if (Files.isSymbolicLink(stale.toPath())) {
+                throw IOException("Folder staging impor tidak aman.")
+            }
+            if (stale.isDirectory) {
+                if (!stale.deleteRecursively()) {
+                    throw IOException("Folder impor sementara lama tidak dapat dibersihkan.")
+                }
+            } else if (!stale.delete()) {
+                throw IOException("File impor sementara lama tidak dapat dibersihkan.")
+            }
+        }
     }
 
     private fun safeDestination(root: File, relative: String): File {
