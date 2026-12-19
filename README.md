@@ -14,6 +14,8 @@ Android host foundation (not game-ready yet):
 - Native Android application module and CI debug-APK build.
 - SAF folder picker with persisted access permission for the selected game directory.
 - Android-native ImageFS provisioner for the pinned Bionic base and extras archives.
+- Android-native Engine runtime installer: discovers the pinned public GitHub Release asset, downloads the runtime and SHA-256 checksum, verifies the archive before extraction, rejects unsafe tar paths/types/links, and atomically activates the immutable runtime bundle.
+- Engine runtime is installed separately from ImageFS; the runtime archive is not bundled in the APK. The current Engine payload is approximately 77.3 MiB compressed (based on the latest successful Engine artifact), before the separately provisioned Bionic ImageFS.
 - In-process XZ and Zstandard decompression; no shell, Python, Termux, or root dependency.
 - Conservative post-extraction ImageFS slimming: removes documentation, man/info pages, development headers, debug data, package metadata, build caches, static archives, and libtool metadata. Each install now records extracted bytes before slimming, bytes removed, final estimated payload bytes, and reduction percentage in provenance.
 - Preserves runtime shared libraries, executables, locale data, fonts, certificates, Vulkan data, and game/runtime assets; optimization details are recorded in ImageFS provenance.
@@ -21,7 +23,7 @@ Android host foundation (not game-ready yet):
 - ImageFS install progress and cancel controls in the launcher UI.
 - Game launch remains disabled until runtime overlay, prefix, display/input/audio bridges, and diagnostics are integrated.
 
-Not implemented or device-validated yet: runtime archive installation, Engine ImageFS doctor integration, Wine prefix setup, display server, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. ImageFS slimming is conservative and has not yet been validated against a real game workload. Actual size reduction is measured on-device during installation and stored in `engine-imagefs-provenance.json`; CI cannot report a real reduction without downloading and extracting the full upstream archives. A successful APK build does not prove the ImageFS archives install correctly on a physical Android device.
+Not implemented or device-validated yet: Engine ImageFS doctor integration on Android, Wine prefix setup, display server, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. The runtime installer is implemented but the first end-to-end Android download/extraction has not yet been device-validated. ImageFS slimming is conservative and has not yet been validated against a real game workload. Actual size reduction is measured on-device during installation and stored in `engine-imagefs-provenance.json`; CI cannot report a real reduction without downloading and extracting the full upstream archives. A successful APK build does not prove the ImageFS archives install correctly on a physical Android device.
 
 ## Build
 
