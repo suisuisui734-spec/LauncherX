@@ -135,7 +135,11 @@ def main():
     for name in ("imagefs_bionic.txz", "extras.tzst"):
         path = ROOT / name
         before, after, removed, kept = slim(path, name.endswith(".tzst"))
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest = hashlib.sha256()
+        with path.open("rb") as archive_stream:
+            for chunk in iter(lambda: archive_stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        digest = digest.hexdigest()
         item = manifest["assets"][name]
         item["original_size_bytes"] = item.get("size_bytes", before)
         item["original_sha256"] = item.get("sha256", "")
