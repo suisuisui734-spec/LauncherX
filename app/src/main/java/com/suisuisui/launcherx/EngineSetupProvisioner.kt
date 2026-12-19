@@ -141,7 +141,12 @@ object EngineSetupProvisioner {
                 continue
             }
             val temp = File(destination.parentFile, destination.name + ".engine-tmp")
-            if (temp.exists() || Files.isSymbolicLink(temp.toPath())) throw SetupException("File sementara overlay sudah ada.")
+            if (Files.isSymbolicLink(temp.toPath()) || (temp.exists() && !temp.isFile)) {
+                throw SetupException("File sementara overlay lama tidak aman: $relative")
+            }
+            if (temp.exists() && !temp.delete()) {
+                throw SetupException("File sementara overlay lama tidak dapat dibersihkan: $relative")
+            }
             try {
                 Files.copy(source.toPath(), temp.toPath())
                 if (sha256(temp, cancellation) != expected) {
@@ -178,7 +183,12 @@ object EngineSetupProvisioner {
         val parent = target.parentFile ?: throw SetupException("Lokasi prefix tidak valid.")
         ensureRealDirectory(parent.parentFile ?: throw SetupException("Parent prefix tidak valid."), parent)
         val staging = File(parent, ".wine-stage")
-        if (staging.exists() || Files.isSymbolicLink(staging.toPath())) throw SetupException("Prefix staging sudah ada.")
+        if (Files.isSymbolicLink(staging.toPath()) || (staging.exists() && !staging.isDirectory)) {
+            throw SetupException("Prefix staging lama tidak aman.")
+        }
+        if (staging.exists() && !staging.deleteRecursively()) {
+            throw SetupException("Prefix staging lama tidak dapat dibersihkan.")
+        }
         if (!staging.mkdir()) throw SetupException("Tidak dapat membuat staging prefix.")
         val stagedWine = File(staging, ".wine")
         val checksumEntries = readChecksums(checksums)
@@ -242,16 +252,26 @@ object EngineSetupProvisioner {
 
     private fun migrateLegacyZDrive(prefix: File, imageFsRoot: File) {
         val z = File(prefix, "dosdevices/z:")
-        if (!Files.isSymbolicLink(z.toPath())) return
-        val current = Files.readSymbolicLink(z.toPath()).toString()
-        if (current == "/") {
+        val existingLink = Files.isSymbolicLink(z.toPath())
+        if (existingLink) {
+            val current = Files.readSymbolicLink(z.toPath()).toString()
+            if (current != "/") return
             // Earlier builds copied the guest-root link literally to Android's
             // host root. Rebase this known prefix link safely within ImageFS.
             Files.delete(z.toPath())
-            val relative = z.parentFile.toPath().toAbsolutePath().normalize()
-                .relativize(imageFsRoot.toPath().toAbsolutePath().normalize())
-            Files.createSymbolicLink(z.toPath(), relative)
+        } else if (z.exists()) {
+            throw SetupException("Tautan drive Z: lama bukan symlink yang aman.")
         }
+
+        // Also recover from process death after the old link was removed but
+        // before the replacement symlink could be created.
+        val parent = z.parentFile
+        if (parent == null || !parent.isDirectory || Files.isSymbolicLink(parent.toPath())) {
+            throw SetupException("Direktori dosdevices untuk drive Z: tidak valid.")
+        }
+        val relative = parent.toPath().toAbsolutePath().normalize()
+            .relativize(imageFsRoot.toPath().toAbsolutePath().normalize())
+        Files.createSymbolicLink(z.toPath(), relative)
     }
 
     private fun validatePrefix(prefix: File, imageFsRoot: File, resolvedAt: File = prefix) {
