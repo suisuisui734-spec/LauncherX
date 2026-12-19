@@ -99,9 +99,12 @@ def link_target(path, member, kind):
     if kind == "hardlink":
         resolved = canonical(target)
     else:
+        # Absolute symlink targets in a Linux rootfs are guest-root-relative.
+        # Map them below ImageFS root; reject any normalized path that escapes.
         if target.startswith("/"):
-            raise SlimError(f"Absolute symlink target at {path}: {target!r}")
-        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+            resolved = posixpath.normpath(target.lstrip("/"))
+        else:
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
         if resolved in ("..",) or resolved.startswith("../") or resolved.startswith("/"):
             raise SlimError(f"Symlink escapes ImageFS root at {path}: {target!r}")
     return resolved
