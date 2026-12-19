@@ -6,6 +6,7 @@ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStre
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -14,6 +15,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.FileVisitResult
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
@@ -78,6 +82,7 @@ object ImageFsProvisioner {
             val budget = ExpansionBudget()
             extract(base, staging, false, "extract-base", budget, cancellation, onProgress)
             extract(extras, staging, true, "extract-extras", budget, cancellation, onProgress)
+            val optimization = pruneBuildOnlyPayload(staging)
             onProgress(Progress("validate", entriesExtracted = budget.entries, bytesExpanded = budget.bytes))
             checkCancelled(cancellation)
             validateSkeleton(staging)
@@ -98,6 +103,18 @@ object ImageFsProvisioner {
                 .put("integrity_mode", "https-tls-only-upstream-no-published-sha256")
                 .put("upstream_sha256_published", false)
                 .put("redirect_tzst_included", false)
+                .put("optimization", JSONObject()
+                    .put("profile", "bionic-runtime-safe-v1")
+                    .put("removed_bytes", optimization.first)
+                    .put("removed_files", optimization.second)
+                    .put("removed_paths", JSONArray(listOf(
+                        "usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/gtk-doc",
+                        "usr/include", "usr/src", "usr/lib/debug", "usr/lib/pkgconfig",
+                        "usr/share/pkgconfig", "var/cache"
+                    )))
+                    .put("removed_static_archives_and_libtool_metadata", true)
+                    .put("locales_preserved", true)
+                    .put("runtime_shared_libraries_preserved", true))
                 .put("note", "TLS authenticated the upstream download. Local SHA-256 values detect later corruption; they are not independent publisher authentication.")
             File(staging, "engine-imagefs-provenance.json").writeText(provenance.toString(2) + "\n")
             checkCancelled(cancellation)
@@ -122,6 +139,74 @@ object ImageFsProvisioner {
         }
     }
 
+
+    /**
+     * Remove only known build/documentation payloads that are not needed to load
+     * already-built ARM64/x86_64 runtime binaries. Never prune shared libraries,
+     * executables, locale data, Vulkan data, fonts, certificates, or game assets.
+     * Files.walkFileTree does not follow symlinks.
+     */
+    private fun pruneBuildOnlyPayload(root: File): Pair<Long, Int> {
+        val rootPath = root.toPath().toAbsolutePath().normalize()
+        val removableDirectories = listOf(
+            "usr/share/doc",
+            "usr/share/man",
+            "usr/share/info",
+            "usr/share/gtk-doc",
+            "usr/include",
+            "usr/src",
+            "usr/lib/debug",
+            "usr/lib/pkgconfig",
+            "usr/share/pkgconfig",
+            "var/cache"
+        )
+        var removedBytes = 0L
+        var removedFiles = 0
+
+        fun removeTree(path: java.nio.file.Path) {
+            if (!path.normalize().startsWith(rootPath) || path == rootPath) {
+                throw InstallException("ImageFS optimization path escaped its root.")
+            }
+            if (Files.isSymbolicLink(path)) {
+                throw InstallException("Refusing to optimize through a symlink: $path")
+            }
+            if (!Files.exists(path)) return
+            Files.walkFileTree(path, object : SimpleFileVisitor<java.nio.file.Path>() {
+                override fun visitFile(file: java.nio.file.Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isRegularFile) removedBytes += attrs.size()
+                    Files.delete(file)
+                    removedFiles++
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(dir: java.nio.file.Path, error: java.io.IOException?): FileVisitResult {
+                    if (error != null) throw error
+                    Files.delete(dir)
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+
+        for (relative in removableDirectories) {
+            removeTree(rootPath.resolve(relative))
+        }
+
+        val libraryRoot = rootPath.resolve("usr/lib")
+        if (Files.isDirectory(libraryRoot) && !Files.isSymbolicLink(libraryRoot)) {
+            Files.walkFileTree(libraryRoot, object : SimpleFileVisitor<java.nio.file.Path>() {
+                override fun visitFile(file: java.nio.file.Path, attrs: BasicFileAttributes): FileVisitResult {
+                    val name = file.fileName.toString().lowercase()
+                    if (attrs.isRegularFile && (name.endsWith(".a") || name.endsWith(".la"))) {
+                        removedBytes += attrs.size()
+                        Files.delete(file)
+                        removedFiles++
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+        return removedBytes to removedFiles
+    }
 
     private fun cleanupStale(parent: File, cache: File) {
         parent.listFiles()?.filter { it.name.startsWith(".imagefs-stage-") }?.forEach {
