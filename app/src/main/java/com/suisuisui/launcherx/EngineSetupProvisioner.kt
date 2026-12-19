@@ -1,0 +1,263 @@
+package com.suisuisui.launcherx
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+
+/**
+ * Prepares mutable ImageFS state from a verified immutable Engine bundle.
+ * This is intentionally implemented with Android/JVM file APIs: the desktop
+ * shell helper depends on utilities that are not guaranteed on Android.
+ */
+object EngineSetupProvisioner {
+    data class Result(val imageFs: File, val prefix: File, val protonComponent: File, val overlayFiles: Int)
+
+    class SetupException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+    @Synchronized
+    fun prepare(context: Context): Result {
+        val imageFs = File(context.filesDir, "engine/imagefs")
+        val runtime = RuntimeProvisioner.installedRuntime(context)
+            ?: throw SetupException("Engine Runtime belum terpasang atau tidak valid.")
+        val provenance = File(imageFs, "engine-imagefs-provenance.json")
+        if (!imageFs.isDirectory || Files.isSymbolicLink(imageFs.toPath()) || !provenance.isFile) {
+            throw SetupException("ImageFS Bionic belum terpasang dengan benar.")
+        }
+        listOf("usr", "usr/bin", "usr/lib").forEach {
+            val dir = File(imageFs, it)
+            if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) {
+                throw SetupException("Struktur ImageFS tidak valid: $it")
+            }
+        }
+
+        val manifest = JSONObject(File(runtime, "runtime-manifest.json").readText())
+        val components = manifest.optJSONArray("components") ?: throw SetupException("Manifest komponen hilang.")
+        var protonRelative: String? = null
+        for (i in 0 until components.length()) {
+            val item = components.getJSONObject(i)
+            if (item.optString("category") == "proton") protonRelative = item.optString("relative_path")
+        }
+        val protonPath = protonRelative ?: throw SetupException("Komponen Proton tidak tercatat.")
+        val proton = safeChild(runtime, protonPath)
+        if (!File(proton, "bin/wine").isFile || !File(proton, "bin/wineboot").isFile) {
+            throw SetupException("Komponen Proton tidak lengkap.")
+        }
+
+        val overlay = File(runtime, "imagefs-overlay")
+        val overlayChecksums = File(runtime, "imagefs-overlay.sha256")
+        val overlayCount = installOverlay(imageFs, overlay, overlayChecksums)
+
+        val template = File(runtime, "proton-prefix-template")
+        val templateChecksums = File(template, "proton-prefix-template.sha256")
+        val sourcePrefix = File(template, ".wine")
+        val prefixParent = File(imageFs, "home/xuser")
+        ensureRealDirectory(imageFs, File(imageFs, "home"))
+        ensureRealDirectory(imageFs, prefixParent)
+        val targetPrefix = File(prefixParent, ".wine")
+        if (!targetPrefix.exists() && !Files.isSymbolicLink(targetPrefix.toPath())) {
+            verifyChecksums(template, templateChecksums)
+            copyPrefix(sourcePrefix, targetPrefix)
+            verifyChecksums(prefixParent, File(templateChecksums.absolutePath))
+            validatePrefix(targetPrefix)
+        } else {
+            validatePrefix(targetPrefix)
+        }
+
+        val opt = File(imageFs, "opt")
+        ensureRealDirectory(imageFs, opt)
+        val link = File(opt, proton.name)
+        if (Files.isSymbolicLink(link.toPath())) {
+            val existing = Files.readSymbolicLink(link.toPath()).toString()
+            if (File(existing).canonicalFile != proton.canonicalFile) {
+                throw SetupException("Tautan Proton yang sudah ada menunjuk ke lokasi berbeda.")
+            }
+        } else if (link.exists()) {
+            throw SetupException("Lokasi komponen Proton sudah digunakan.")
+        } else {
+            Files.createSymbolicLink(link.toPath(), proton.canonicalFile.toPath())
+        }
+
+        return Result(imageFs.canonicalFile, targetPrefix.canonicalFile, proton.canonicalFile, overlayCount)
+    }
+
+    private fun installOverlay(imageFs: File, overlay: File, checksums: File): Int {
+        if (!overlay.isDirectory || Files.isSymbolicLink(overlay.toPath()) || !checksums.isFile) {
+            throw SetupException("Payload overlay Engine tidak lengkap.")
+        }
+        val entries = readChecksums(checksums)
+        if (entries.isEmpty()) throw SetupException("Daftar checksum overlay kosong.")
+        var installed = 0
+        for ((relative, expected) in entries) {
+            val source = safeChild(overlay, relative)
+            if (!source.isFile || Files.isSymbolicLink(source.toPath())) {
+                throw SetupException("File overlay hilang atau berupa symlink: $relative")
+            }
+            if (sha256(source) != expected) throw SetupException("Checksum overlay tidak cocok: $relative")
+            val destination = safeChild(imageFs, relative)
+            ensureParents(imageFs, destination.parentFile!!)
+            if (destination.isDirectory || Files.isSymbolicLink(destination.toPath())) {
+                throw SetupException("Tujuan overlay tidak aman: $relative")
+            }
+            if (destination.isFile && sha256(destination) == expected) continue
+            val temp = File(destination.parentFile, destination.name + ".engine-tmp")
+            if (temp.exists() || Files.isSymbolicLink(temp.toPath())) throw SetupException("File sementara overlay sudah ada.")
+            Files.copy(source.toPath(), temp.toPath())
+            if (sha256(temp) != expected) {
+                temp.delete()
+                throw SetupException("Verifikasi file sementara overlay gagal: $relative")
+            }
+            copyMode(source, temp)
+            try {
+                Files.move(temp.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: Exception) {
+                temp.delete()
+                throw SetupException("Tidak dapat mengaktifkan overlay: $relative", e)
+            }
+            installed++
+        }
+        return installed
+    }
+
+    private fun copyPrefix(source: File, target: File) {
+        if (!source.isDirectory || Files.isSymbolicLink(source.toPath())) throw SetupException("Template prefix tidak valid.")
+        val parent = target.parentFile ?: throw SetupException("Lokasi prefix tidak valid.")
+        ensureRealDirectory(parent.parentFile ?: throw SetupException("Parent prefix tidak valid."), parent)
+        val staging = File(parent, ".wine-stage")
+        if (staging.exists() || Files.isSymbolicLink(staging.toPath())) throw SetupException("Prefix staging sudah ada.")
+        if (!staging.mkdir()) throw SetupException("Tidak dapat membuat staging prefix.")
+        val stagedWine = File(staging, ".wine")
+        try {
+            Files.walkFileTree(source.toPath(), object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    val rel = source.toPath().relativize(dir)
+                    val out = stagedWine.toPath().resolve(rel)
+                    Files.createDirectories(out)
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    val rel = source.toPath().relativize(file)
+                    val out = stagedWine.toPath().resolve(rel)
+                    if (Files.isSymbolicLink(file)) {
+                        val linkTarget = Files.readSymbolicLink(file).toString()
+                        val name = rel.toString().replace(File.separatorChar, '/')
+                        val valid = (name == "dosdevices/c:" && linkTarget == "../drive_c") ||
+                            (name == "dosdevices/z:" && linkTarget == "/")
+                        if (!valid) throw SetupException("Symlink prefix tidak diizinkan: $name")
+                        Files.createSymbolicLink(out, Path.of(linkTarget))
+                    } else {
+                        Files.copy(file, out)
+                        copyMode(file.toFile(), out.toFile())
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+            })
+            validatePrefix(stagedWine)
+            if (target.exists() || Files.isSymbolicLink(target.toPath())) throw SetupException("Prefix muncul saat pemasangan.")
+            Files.move(stagedWine, target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            if (e is SetupException) throw e
+            throw SetupException("Pemasangan prefix gagal.", e)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    private fun validatePrefix(prefix: File) {
+        if (!prefix.isDirectory || Files.isSymbolicLink(prefix.toPath())) throw SetupException("Prefix Wine tidak valid.")
+        listOf("system.reg", "user.reg", "userdef.reg").forEach {
+            if (!File(prefix, it).isFile) throw SetupException("Prefix tidak memiliki $it.")
+        }
+        val c = File(prefix, "dosdevices/c:")
+        val z = File(prefix, "dosdevices/z:")
+        if (!Files.isSymbolicLink(c.toPath()) || Files.readSymbolicLink(c.toPath()).toString() != "../drive_c" ||
+            !Files.isSymbolicLink(z.toPath()) || Files.readSymbolicLink(z.toPath()).toString() != "/") {
+            throw SetupException("Tautan drive pada prefix tidak valid.")
+        }
+    }
+
+    private fun verifyChecksums(root: File, file: File) {
+        for ((relative, expected) in readChecksums(file)) {
+            val target = safeChild(root, relative)
+            if (!target.isFile || Files.isSymbolicLink(target.toPath()) || sha256(target) != expected) {
+                throw SetupException("Checksum template prefix tidak cocok: $relative")
+            }
+        }
+    }
+
+    private fun readChecksums(file: File): List<Pair<String, String>> {
+        if (!file.isFile) throw SetupException("File checksum tidak ditemukan.")
+        return file.readLines().filter { it.isNotBlank() }.map { line ->
+            val match = Regex("^([0-9a-fA-F]{64})\\s+\\*?(.+)$").matchEntire(line.trim())
+                ?: throw SetupException("Format checksum tidak valid.")
+            val path = match.groupValues[2]
+            validateRelative(path)
+            path to match.groupValues[1].lowercase()
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun validateRelative(value: String) {
+        if (value.isBlank() || value.startsWith("/") || value.contains('\\') ||
+            value.split('/').any { it.isBlank() || it == "." || it == ".." }) {
+            throw SetupException("Path relatif tidak aman: $value")
+        }
+    }
+
+    private fun safeChild(root: File, relative: String): File {
+        validateRelative(relative)
+        val base = root.canonicalFile.toPath()
+        val child = File(root, relative).canonicalFile.toPath()
+        if (!child.startsWith(base)) throw SetupException("Path keluar dari direktori yang diizinkan.")
+        return File(child.toFile().absolutePath)
+    }
+
+    private fun ensureParents(root: File, parent: File) {
+        val base = root.canonicalFile.toPath()
+        val dest = parent.absoluteFile.toPath().normalize()
+        if (!dest.startsWith(base)) throw SetupException("Parent tujuan keluar dari ImageFS.")
+        var current = root
+        for (part in base.relativize(dest)) {
+            current = File(current, part.toString())
+            if (Files.isSymbolicLink(current.toPath())) throw SetupException("Menolak parent symlink: $current")
+            if (current.exists() && !current.isDirectory) throw SetupException("Parent bukan direktori: $current")
+            if (!current.exists() && !current.mkdir()) throw SetupException("Gagal membuat direktori: $current")
+        }
+    }
+
+    private fun ensureRealDirectory(root: File, directory: File) {
+        ensureParents(root, directory)
+        if (Files.isSymbolicLink(directory.toPath()) || !directory.isDirectory) {
+            throw SetupException("Direktori tidak aman: $directory")
+        }
+    }
+
+    private fun copyMode(source: File, target: File) {
+        target.setReadable(source.canRead(), false)
+        target.setWritable(source.canWrite(), true)
+        target.setExecutable(source.canExecute(), false)
+    }
+}
