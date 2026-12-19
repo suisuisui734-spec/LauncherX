@@ -359,9 +359,22 @@ object ImageFsProvisioner {
                 if (!source.isFile || Files.isSymbolicLink(source.toPath())) throw InstallException("Hardlink target is not a regular file.")
                 Files.createLink(linkFile.toPath(), source.toPath())
             } else {
-                val resolved = linkFile.parentFile.toPath().resolve(link.target).normalize()
-                if (!resolved.startsWith(root.toPath().normalize())) throw InstallException("Symlink escapes ImageFS root.")
-                Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(link.target))
+                val rootPath = root.toPath().toAbsolutePath().normalize()
+                val parentPath = linkFile.parentFile.toPath().toAbsolutePath().normalize()
+                val declaredTarget = java.nio.file.Paths.get(link.target)
+                // Absolute links in a Linux ImageFS refer to the guest root,
+                // not Android's host root. Rebase them inside staging and store
+                // a relative link so they cannot escape into the host filesystem.
+                val resolved = if (declaredTarget.isAbsolute) {
+                    rootPath.resolve(declaredTarget.toString().trimStart('/')).normalize()
+                } else {
+                    parentPath.resolve(declaredTarget).normalize()
+                }
+                if (!resolved.startsWith(rootPath)) {
+                    throw InstallException("Symlink escapes ImageFS root.")
+                }
+                val safeRelativeTarget = parentPath.relativize(resolved)
+                Files.createSymbolicLink(linkFile.toPath(), safeRelativeTarget)
             }
         }
     }
