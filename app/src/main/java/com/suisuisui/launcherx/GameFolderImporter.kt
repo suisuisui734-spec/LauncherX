@@ -54,7 +54,7 @@ internal class GameFolderImporter(private val context: Context) {
         val size: Long
     )
 
-    fun import(
+    fun importFolder(
         treeUri: Uri,
         cancellation: AtomicBoolean,
         onProgress: (Progress) -> Unit
