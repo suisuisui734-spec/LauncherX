@@ -60,7 +60,9 @@ internal object EngineSessionManager {
     fun prepare(context: Context, gameRootPath: String, executablePath: String): LaunchPlan {
         try {
             val filesRoot = context.filesDir.canonicalFile
-            val gamesRoot = File(filesRoot, "games").canonicalFile
+            val gamesRootInput = File(filesRoot, "games")
+            rejectSymlink(gamesRootInput, "Penyimpanan game privat")
+            val gamesRoot = gamesRootInput.canonicalFile
             requireRealDirectory(gamesRoot, "Penyimpanan game privat")
 
             val gameRootInput = File(gameRootPath)
