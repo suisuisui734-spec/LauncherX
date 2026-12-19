@@ -11,8 +11,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import android.content.res.AssetManager
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.FileVisitResult
@@ -29,16 +28,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * recorded for later corruption detection, not publisher authentication.
  */
 object ImageFsProvisioner {
-    private const val BASE_URL = "https://downloads.gamenative.app/imagefs_bionic.txz"
-    private const val EXTRAS_URL = "https://downloads.gamenative.app/container_files/extras.tzst"
+    private const val BASE_ASSET = "imagefs/imagefs_bionic.txz"
+    private const val EXTRAS_ASSET = "imagefs/extras.tzst"
     private const val MAX_ARCHIVE = 8L * 1024 * 1024 * 1024
     private const val MAX_EXPANDED = 24L * 1024 * 1024 * 1024
     private const val MAX_MEMBERS = 500_000
     private const val BUFFER = 1024 * 1024
-    private val allowedHosts = setOf(
-        "downloads.gamenative.app",
-        "pub-9fcd5294bd0d4b85a9d73615bf98f3b5.r2.dev"
-    )
 
     data class Progress(
         val phase: String,
@@ -74,8 +69,8 @@ object ImageFsProvisioner {
         val staging = File(parent, ".imagefs-stage-${UUID.randomUUID()}")
         var activated = false
         try {
-            val baseInfo = download(BASE_URL, base, "download-base", cancellation, onProgress)
-            val extrasInfo = download(EXTRAS_URL, extras, "download-extras", cancellation, onProgress)
+            val baseInfo = copyBundledAsset(context.assets, BASE_ASSET, base, "load-bundled-base", cancellation, onProgress)
+            val extrasInfo = copyBundledAsset(context.assets, EXTRAS_ASSET, extras, "load-bundled-extras", cancellation, onProgress)
             checkCancelled(cancellation)
             if (!staging.mkdir()) throw InstallException("Cannot create ImageFS staging directory.")
 
@@ -100,8 +95,9 @@ object ImageFsProvisioner {
                     .put("size_bytes", extrasInfo.size)
                     .put("sha256", extrasInfo.sha256)
                     .put("source_url", extrasInfo.finalUrl))
-                .put("integrity_mode", "https-tls-only-upstream-no-published-sha256")
+                .put("integrity_mode", "apk-signature-authenticated-bundled-assets-plus-local-sha256")
                 .put("upstream_sha256_published", false)
+                .put("bundled_in_apk", true)
                 .put("redirect_tzst_included", false)
                 .put("optimization", JSONObject()
                     .put("profile", "bionic-runtime-safe-v1")
@@ -224,76 +220,48 @@ object ImageFsProvisioner {
 
     private data class DownloadInfo(val size: Long, val sha256: String, val finalUrl: String)
 
-    private fun download(
-        source: String,
+    private fun copyBundledAsset(
+        assets: AssetManager,
+        assetName: String,
         target: File,
         phase: String,
         cancellation: AtomicBoolean,
         onProgress: (Progress) -> Unit
     ): DownloadInfo {
-        var current = source
-        var connection: HttpURLConnection? = null
+        val total = try { assets.openFd(assetName).use { it.length } } catch (_: Exception) { -1L }
+        val digest = MessageDigest.getInstance("SHA-256")
+        var copied = 0L
         try {
-            repeat(11) { hop ->
-                validateUrl(current)
-                connection = (URL(current).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 20_000
-                    readTimeout = 90_000
-                    setRequestProperty("User-Agent", "LauncherX-ImageFS-Provisioner/1.0")
-                    connect()
-                }
-                val code = connection!!.responseCode
-                if (code in listOf(301, 302, 303, 307, 308)) {
-                    val location = connection!!.getHeaderField("Location")
-                        ?: throw InstallException("Download redirect has no Location.")
-                    val next = URL(URL(current), location).toString()
-                    connection!!.disconnect()
-                    connection = null
-                    if (hop == 10) throw InstallException("Too many download redirects.")
-                    validateUrl(next)
-                    current = next
-                } else {
-                    if (code !in 200..299) throw InstallException("Download failed: HTTP $code.")
-                    val length = connection!!.contentLengthLong.takeIf { it > 0 }
-                    if (length != null && length > MAX_ARCHIVE) throw InstallException("Archive exceeds 8 GiB limit.")
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var received = 0L
-                    BufferedInputStream(connection!!.inputStream, BUFFER).use { input ->
-                        BufferedOutputStream(FileOutputStream(target, false), BUFFER).use { output ->
-                            val buffer = ByteArray(BUFFER)
-                            while (true) {
-                                checkCancelled(cancellation)
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                received += count
-                                if (received > MAX_ARCHIVE) throw InstallException("Archive exceeds 8 GiB limit.")
-                                output.write(buffer, 0, count)
-                                digest.update(buffer, 0, count)
-                                onProgress(Progress(
-                                    phase, received, length,
-                                    length?.let { ((received * 100L) / it).coerceIn(0, 100).toInt() }
-                                ))
-                            }
-                        }
+            BufferedInputStream(assets.open(assetName), BUFFER).use { input ->
+                BufferedOutputStream(FileOutputStream(target, false), BUFFER).use { output ->
+                    val buffer = ByteArray(BUFFER)
+                    while (true) {
+                        checkCancelled(cancellation)
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        copied += count
+                        if (copied > MAX_ARCHIVE) throw InstallException("Bundled ImageFS archive exceeds 8 GiB limit.")
+                        output.write(buffer, 0, count)
+                        digest.update(buffer, 0, count)
+                        onProgress(Progress(
+                            phase,
+                            copied,
+                            total.takeIf { it > 0L },
+                            total.takeIf { it > 0L }?.let { ((copied * 100L) / it).coerceIn(0, 100).toInt() }
+                        ))
                     }
-                    if (received == 0L || (length != null && received != length)) {
-                        throw InstallException("Archive is empty or truncated.")
-                    }
-                    return DownloadInfo(received, digest.digest().joinToString("") { "%02x".format(it) }, current)
                 }
             }
-            throw InstallException("Download redirect limit exceeded.")
-        } finally {
-            connection?.disconnect()
+        } catch (error: Exception) {
+            target.delete()
+            if (error is InstallException) throw error
+            throw InstallException("Bundled ImageFS asset missing or unreadable: $assetName", error)
         }
-    }
-
-    private fun validateUrl(value: String) {
-        val url = URL(value)
-        if (url.protocol != "https" || url.host.lowercase() !in allowedHosts || url.userInfo != null) {
-            throw InstallException("Blocked unapproved ImageFS URL.")
+        if (copied <= 0L || (total > 0L && copied != total)) {
+            target.delete()
+            throw InstallException("Bundled ImageFS asset is empty or truncated: $assetName")
         }
+        return DownloadInfo(copied, digest.digest().joinToString("") { "%02x".format(it) }, "apk-assets://$assetName")
     }
 
     private class ExpansionBudget {
