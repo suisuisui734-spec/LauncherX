@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var setupButton: Button
     private var installCancellation: AtomicBoolean? = null
     private var runtimeInstallCancellation: AtomicBoolean? = null
+    private var setupCancellation: AtomicBoolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -189,12 +190,7 @@ class MainActivity : Activity() {
         RuntimeProvisioner.installedRuntime(this)?.let { "Engine Runtime 0.4.0 terpasang" }
             ?: "Engine Runtime belum dipasang"
 
-    private fun engineSetupReady(): Boolean {
-        val imageFs = File(filesDir, "engine/imagefs")
-        val prefix = File(imageFs, "home/xuser/.wine")
-        val box64 = File(imageFs, "usr/bin/box64").isFile || File(imageFs, "usr/local/bin/box64").isFile
-        return prefix.isDirectory && File(prefix, "system.reg").isFile && box64
-    }
+    private fun engineSetupReady(): Boolean = EngineSetupProvisioner.isReady(this)
 
     private fun engineSetupStateLabel(): String =
         if (engineSetupReady()) "Overlay + prefix sudah disiapkan"
@@ -202,32 +198,58 @@ class MainActivity : Activity() {
 
     private fun refreshSetupUi() {
         if (!::setupStatus.isInitialized || !::setupButton.isInitialized) return
-        setupStatus.text = engineSetupStateLabel()
-        setupButton.isEnabled = !engineSetupReady() &&
+        if (setupCancellation != null) return
+        val ready = engineSetupReady()
+        setupStatus.text = if (ready) "Overlay + prefix sudah disiapkan" else "Overlay + prefix belum disiapkan"
+        setupButton.isEnabled = !ready &&
             RuntimeProvisioner.installedRuntime(this) != null && imageFsReady()
-        setupButton.text = if (engineSetupReady()) "Setup selesai" else "Siapkan Engine + Prefix"
+        setupButton.text = if (ready) "Setup selesai" else "Siapkan Engine + Prefix"
     }
 
     private fun startEngineSetup() {
+        val active = setupCancellation
+        if (active != null) {
+            active.set(true)
+            setupStatus.text = "Membatalkan persiapan Engine…"
+            setupButton.isEnabled = false
+            return
+        }
         if (RuntimeProvisioner.installedRuntime(this) == null || !imageFsReady()) {
             setupStatus.text = "Pasang Engine Runtime dan ImageFS terlebih dahulu"
             return
         }
-        setupButton.isEnabled = false
-        setupStatus.text = "Memverifikasi overlay dan template prefix…"
+        val cancellation = AtomicBoolean(false)
+        setupCancellation = cancellation
+        setupButton.text = "Batalkan persiapan"
+        setupButton.isEnabled = true
+        setupStatus.text = "Memverifikasi template prefix…"
         Thread({
             try {
-                val result = EngineSetupProvisioner.prepare(this)
+                val result = EngineSetupProvisioner.prepare(this, cancellation) { progress ->
+                    runOnUiThread {
+                        val percent = if (progress.totalBytes > 0L) {
+                            " • ${(progress.bytesCompleted * 100L / progress.totalBytes).coerceIn(0, 100)}%"
+                        } else ""
+                        val files = if (progress.totalFiles > 0) {
+                            " • ${progress.completedFiles}/${progress.totalFiles} file"
+                        } else ""
+                        val size = if (progress.totalBytes > 0L) {
+                            " • ${progress.bytesCompleted / (1024 * 1024)} / ${progress.totalBytes / (1024 * 1024)} MiB"
+                        } else ""
+                        setupStatus.text = progress.phase + percent + files + size
+                    }
+                }
                 runOnUiThread {
-                    setupStatus.text = "Overlay " + result.overlayFiles + " file + prefix Wine berhasil disiapkan"
-                    setupButton.text = "Setup selesai"
-                    setupButton.isEnabled = false
+                    setupCancellation = null
+                    refreshSetupUi()
+                    setupStatus.text = "Overlay ${result.overlayFiles} file + prefix Wine berhasil disiapkan"
                 }
             } catch (error: Exception) {
                 runOnUiThread {
+                    setupCancellation = null
+                    refreshSetupUi()
                     setupStatus.text = error.message ?: "Persiapan Engine gagal"
-                    setupButton.text = "Coba siapkan lagi"
-                    setupButton.isEnabled = true
+                    if (!engineSetupReady()) setupButton.text = "Coba siapkan lagi"
                 }
             }
         }, "LauncherX-Engine-Setup").start()
