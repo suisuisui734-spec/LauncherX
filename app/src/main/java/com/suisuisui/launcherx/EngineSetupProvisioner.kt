@@ -205,7 +205,7 @@ object EngineSetupProvisioner {
                             (name == "dosdevices/z:" && linkTarget == "/")
                         if (!valid) throw SetupException("Symlink prefix tidak diizinkan: $name")
                         val targetPath = if (name == "dosdevices/z:" && linkTarget == "/") {
-                            out.parent.relativize(imageFsRoot.toPath().toAbsolutePath().normalize())
+                            target.toPath().resolve(rel).parent.relativize(imageFsRoot.toPath().toAbsolutePath().normalize())
                         } else {
                             java.nio.file.Paths.get(linkTarget)
                         }
@@ -226,7 +226,7 @@ object EngineSetupProvisioner {
                     return FileVisitResult.CONTINUE
                 }
             })
-            validatePrefix(stagedWine, imageFsRoot)
+            validatePrefix(stagedWine, imageFsRoot, target)
             verifyChecksums(staging, checksums, cancellation, onProgress)
             if (target.exists() || Files.isSymbolicLink(target.toPath())) throw SetupException("Prefix muncul saat pemasangan.")
             Files.move(stagedWine.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
@@ -239,7 +239,7 @@ object EngineSetupProvisioner {
         }
     }
 
-    private fun validatePrefix(prefix: File, imageFsRoot: File) {
+    private fun validatePrefix(prefix: File, imageFsRoot: File, resolvedAt: File = prefix) {
         if (!prefix.isDirectory || Files.isSymbolicLink(prefix.toPath())) throw SetupException("Prefix Wine tidak valid.")
         listOf("system.reg", "user.reg", "userdef.reg").forEach {
             if (!File(prefix, it).isFile) throw SetupException("Prefix tidak memiliki $it.")
@@ -251,7 +251,8 @@ object EngineSetupProvisioner {
             !Files.isSymbolicLink(z.toPath())) {
             throw SetupException("Tautan drive pada prefix tidak valid.")
         }
-        val zTarget = z.parentFile.toPath().toAbsolutePath().normalize()
+        val zTarget = resolvedAt.toPath().toAbsolutePath().normalize()
+            .resolve("dosdevices")
             .resolve(Files.readSymbolicLink(z.toPath())).normalize()
         val expectedRoot = imageFsRoot.toPath().toAbsolutePath().normalize()
         if (zTarget != expectedRoot) {
