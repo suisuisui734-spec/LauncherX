@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private var installStatus: TextView? = null
     private var installProgress: ProgressBar? = null
     private var installButton: TextView? = null
+    private var displayStatus: TextView? = null
 
     private val chooseGameFile = 4101
     private val chooseGameFolder = 4102
@@ -252,6 +253,21 @@ class MainActivity : Activity() {
             12, MUTED, false
         ))
         pageContent.addView(engineCard, margin(0, 0, 0, 12))
+
+        val displayCard = card()
+        displayCard.addView(text("ANDROID X11 DISPLAY", 10, BLUE, true))
+        displayStatus = text("Belum diperiksa", 17, TEXT, true).apply {
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        displayCard.addView(displayStatus)
+        displayCard.addView(text(
+            "Memeriksa handshake protokol X11 pada endpoint lokal :0 (127.0.0.1:6000). Pemeriksaan ini hanya mendeteksi server yang sudah berjalan; belum memulai server display.",
+            12, MUTED, false
+        ))
+        displayCard.addView(actionButton("Periksa endpoint X11", false) {
+            checkDisplayEndpoint()
+        }, margin(12))
+        pageContent.addView(displayCard, margin(0, 0, 0, 12))
 
         val imageCard = card()
         imageCard.addView(text("BIONIC IMAGEFS", 10, BLUE, true))
@@ -491,6 +507,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun checkDisplayEndpoint() {
+        displayStatus?.text = "Memeriksa endpoint :0…"
+        Thread({
+            val result = X11DisplayProbe.probe(":0", 700)
+            runOnUiThread {
+                displayStatus?.text = if (result.ready) {
+                    "X11 siap • ${result.endpoint?.host}:${result.endpoint?.port}"
+                } else {
+                    "Tidak tersedia • ${result.message}"
+                }
+            }
+        }, "LauncherX-X11-Probe").start()
+    }
+
     private fun runtimeStateLabel(): String =
         if (RuntimeProvisioner.installedRuntime(this) != null) "Engine Runtime 0.4.0 terpasang"
         else "Engine Runtime belum dipasang"
@@ -529,10 +559,16 @@ class MainActivity : Activity() {
                 .show()
             return
         }
+        val displayResult = X11DisplayProbe.probe(":0", 350)
+        val displayNote = if (displayResult.ready) {
+            "Endpoint X11 lokal terdeteksi. "
+        } else {
+            "X11 belum siap: ${displayResult.message}. "
+        }
         AlertDialog.Builder(this)
             .setTitle("Play belum tersedia")
             .setMessage(
-                "Game " + game.name + " sudah terdaftar dan Engine Runtime siap. Namun host display X11, input controller/touch, dan audio Android belum terintegrasi, sehingga executable belum dapat dijalankan dengan aman. Tombol Play akan diaktifkan setelah host bridge tersedia."
+                "Game " + game.name + " sudah terdaftar dan Engine Runtime siap. " + displayNote + "Bridge display tertanam, input controller/touch, pemetaan folder game ke filesystem Linux, dan audio Android belum lengkap. Executable belum akan dijalankan sampai semua jalur tersebut tervalidasi."
             )
             .setPositiveButton("Mengerti", null)
             .show()
