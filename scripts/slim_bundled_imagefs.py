@@ -10,12 +10,22 @@ RULES = ("usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/gtk-doc"
          "usr/share/pkgconfig", "var/cache")
 
 def canonical(name):
-    value = name[:-1] if name.endswith("/") else name
+    # Tar archives commonly include a harmless root directory entry ("." or "./")
+    # and may prefix every member with "./". Normalize those forms without
+    # accepting absolute paths, parent traversal, empty interior components,
+    # or backslash-based path tricks.
+    value = name
+    if not value or value.startswith("/") or "\\\\" in value:
+        raise RuntimeError(f"Unsafe tar path: {name!r}")
+    while value.startswith("./"):
+        value = value[2:]
+    value = value[:-1] if value.endswith("/") else value
+    if value in ("", "."):
+        return "."
     parts = value.split("/")
-    if not value or value.startswith("/") or "\\" in value or any(p in ("", ".", "..") for p in parts):
+    if any(p in ("", ".", "..") for p in parts):
         raise RuntimeError(f"Unsafe/non-canonical tar path: {name!r}")
     return "/".join(parts)
-
 def open_reader(path, zstd):
     if not zstd:
         stream = lzma.open(path, "rb")
