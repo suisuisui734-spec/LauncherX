@@ -57,6 +57,9 @@ jobs:
           "${{ steps.sdk.outputs.sdkmanager }}" --sdk_root="$ANDROID_HOME" \
             "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
+      - name: Download ImageFS payload for APK bundle
+        run: python3 scripts/fetch_bundled_imagefs.py
+
       - name: Build debug APK
         run: gradle --no-daemon --stacktrace assembleDebug
 
