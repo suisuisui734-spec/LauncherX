@@ -12,6 +12,7 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Prepares mutable ImageFS state from a verified immutable Engine bundle.
@@ -20,11 +21,23 @@ import java.security.MessageDigest
  */
 object EngineSetupProvisioner {
     data class Result(val imageFs: File, val prefix: File, val protonComponent: File, val overlayFiles: Int)
+    data class Progress(
+        val phase: String,
+        val completedFiles: Int = 0,
+        val totalFiles: Int = 0,
+        val bytesCompleted: Long = 0,
+        val totalBytes: Long = 0
+    )
 
     class SetupException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     @Synchronized
-    fun prepare(context: Context): Result {
+    fun prepare(
+        context: Context,
+        cancellation: AtomicBoolean = AtomicBoolean(false),
+        onProgress: (Progress) -> Unit = {}
+    ): Result {
+        checkCancelled(cancellation)
         val imageFs = File(context.filesDir, "engine/imagefs")
         val runtime = RuntimeProvisioner.installedRuntime(context)
             ?: throw SetupException("Engine Runtime belum terpasang atau tidak valid.")
@@ -48,14 +61,14 @@ object EngineSetupProvisioner {
         }
         val protonPath = protonRelative ?: throw SetupException("Komponen Proton tidak tercatat.")
         val proton = safeChild(runtime, protonPath)
-        if (!File(proton, "bin/wine").isFile || !File(proton, "bin/wineboot").isFile) {
-            throw SetupException("Komponen Proton tidak lengkap.")
+        if (!proton.name.startsWith("proton-") ||
+            !File(proton, "bin/wine").isFile || !File(proton, "bin/wine").canExecute() ||
+            !File(proton, "bin/wineboot").isFile || !File(proton, "bin/wineboot").canExecute()) {
+            throw SetupException("Komponen Proton tidak lengkap atau tidak executable.")
         }
 
-        val overlay = File(runtime, "imagefs-overlay")
-        val overlayChecksums = File(runtime, "imagefs-overlay.sha256")
-        val overlayCount = installOverlay(imageFs, overlay, overlayChecksums)
-
+        // Install the prefix before overlay files, because Proton files may target
+        // home/xuser/.wine/drive_c/windows/system32 and syswow64.
         val template = File(runtime, "proton-prefix-template")
         val templateChecksums = File(template, "proton-prefix-template.sha256")
         val sourcePrefix = File(template, ".wine")
@@ -64,12 +77,16 @@ object EngineSetupProvisioner {
         ensureRealDirectory(imageFs, prefixParent)
         val targetPrefix = File(prefixParent, ".wine")
         if (!targetPrefix.exists() && !Files.isSymbolicLink(targetPrefix.toPath())) {
-            verifyChecksums(template, templateChecksums)
-            copyPrefix(sourcePrefix, targetPrefix, templateChecksums)
+            copyPrefix(sourcePrefix, targetPrefix, templateChecksums, cancellation, onProgress)
             validatePrefix(targetPrefix)
         } else {
             validatePrefix(targetPrefix)
         }
+
+        checkCancelled(cancellation)
+        val overlay = File(runtime, "imagefs-overlay")
+        val overlayChecksums = File(runtime, "imagefs-overlay.sha256")
+        val overlayCount = installOverlay(imageFs, overlay, overlayChecksums, cancellation, onProgress)
 
         val opt = File(imageFs, "opt")
         ensureRealDirectory(imageFs, opt)
@@ -88,31 +105,50 @@ object EngineSetupProvisioner {
         return Result(imageFs.canonicalFile, targetPrefix.canonicalFile, proton.canonicalFile, overlayCount)
     }
 
-    private fun installOverlay(imageFs: File, overlay: File, checksums: File): Int {
+    private fun installOverlay(
+        imageFs: File,
+        overlay: File,
+        checksums: File,
+        cancellation: AtomicBoolean,
+        onProgress: (Progress) -> Unit
+    ): Int {
         if (!overlay.isDirectory || Files.isSymbolicLink(overlay.toPath()) || !checksums.isFile) {
             throw SetupException("Payload overlay Engine tidak lengkap.")
         }
         val entries = readChecksums(checksums)
         if (entries.isEmpty()) throw SetupException("Daftar checksum overlay kosong.")
+        val totalBytes = entries.sumOf { safeChild(overlay, it.first).length() }
+        var completedBytes = 0L
         var installed = 0
-        for ((relative, expected) in entries) {
+        for ((index, item) in entries.withIndex()) {
+            checkCancelled(cancellation)
+            val (relative, expected) = item
             val source = safeChild(overlay, relative)
             if (!source.isFile || Files.isSymbolicLink(source.toPath())) {
                 throw SetupException("File overlay hilang atau berupa symlink: $relative")
             }
-            if (sha256(source) != expected) throw SetupException("Checksum overlay tidak cocok: $relative")
+            if (sha256(source, cancellation) != expected) throw SetupException("Checksum overlay tidak cocok: $relative")
             val destination = safeChild(imageFs, relative)
             ensureParents(imageFs, destination.parentFile!!)
             if (destination.isDirectory || Files.isSymbolicLink(destination.toPath())) {
                 throw SetupException("Tujuan overlay tidak aman: $relative")
             }
-            if (destination.isFile && sha256(destination) == expected) continue
+            val sourceBytes = source.length()
+            if (destination.isFile && sha256(destination, cancellation) == expected) {
+                completedBytes += sourceBytes
+                onProgress(Progress("Memasang overlay", index + 1, entries.size, completedBytes, totalBytes))
+                continue
+            }
             val temp = File(destination.parentFile, destination.name + ".engine-tmp")
             if (temp.exists() || Files.isSymbolicLink(temp.toPath())) throw SetupException("File sementara overlay sudah ada.")
-            Files.copy(source.toPath(), temp.toPath())
-            if (sha256(temp) != expected) {
+            try {
+                Files.copy(source.toPath(), temp.toPath())
+                if (sha256(temp, cancellation) != expected) {
+                    throw SetupException("Verifikasi file sementara overlay gagal: $relative")
+                }
+            } catch (error: Exception) {
                 temp.delete()
-                throw SetupException("Verifikasi file sementara overlay gagal: $relative")
+                throw error
             }
             copyMode(source, temp)
             try {
@@ -123,11 +159,19 @@ object EngineSetupProvisioner {
                 throw SetupException("Tidak dapat mengaktifkan overlay: $relative", e)
             }
             installed++
+            completedBytes += sourceBytes
+            onProgress(Progress("Memasang overlay", index + 1, entries.size, completedBytes, totalBytes))
         }
         return installed
     }
 
-    private fun copyPrefix(source: File, target: File, checksums: File) {
+    private fun copyPrefix(
+        source: File,
+        target: File,
+        checksums: File,
+        cancellation: AtomicBoolean,
+        onProgress: (Progress) -> Unit
+    ) {
         if (!source.isDirectory || Files.isSymbolicLink(source.toPath())) throw SetupException("Template prefix tidak valid.")
         val parent = target.parentFile ?: throw SetupException("Lokasi prefix tidak valid.")
         ensureRealDirectory(parent.parentFile ?: throw SetupException("Parent prefix tidak valid."), parent)
@@ -135,9 +179,14 @@ object EngineSetupProvisioner {
         if (staging.exists() || Files.isSymbolicLink(staging.toPath())) throw SetupException("Prefix staging sudah ada.")
         if (!staging.mkdir()) throw SetupException("Tidak dapat membuat staging prefix.")
         val stagedWine = File(staging, ".wine")
+        val checksumEntries = readChecksums(checksums)
+        val totalBytes = checksumEntries.sumOf { safeChild(source.parentFile, it.first).length() }
+        var completedFiles = 0
+        var completedBytes = 0L
         try {
             Files.walkFileTree(source.toPath(), object : SimpleFileVisitor<Path>() {
                 override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    checkCancelled(cancellation)
                     val rel = source.toPath().relativize(dir)
                     val out = stagedWine.toPath().resolve(rel)
                     Files.createDirectories(out)
@@ -145,6 +194,7 @@ object EngineSetupProvisioner {
                 }
 
                 override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    checkCancelled(cancellation)
                     val rel = source.toPath().relativize(file)
                     val out = stagedWine.toPath().resolve(rel)
                     if (Files.isSymbolicLink(file)) {
@@ -157,12 +207,21 @@ object EngineSetupProvisioner {
                     } else {
                         Files.copy(file, out)
                         copyMode(file.toFile(), out.toFile())
+                        completedFiles++
+                        completedBytes += attrs.size()
+                        onProgress(Progress(
+                            "Menyalin prefix Wine",
+                            completedFiles,
+                            checksumEntries.size,
+                            completedBytes,
+                            totalBytes
+                        ))
                     }
                     return FileVisitResult.CONTINUE
                 }
             })
             validatePrefix(stagedWine)
-            verifyChecksums(staging, checksums)
+            verifyChecksums(staging, checksums, cancellation, onProgress)
             if (target.exists() || Files.isSymbolicLink(target.toPath())) throw SetupException("Prefix muncul saat pemasangan.")
             Files.move(stagedWine.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         } catch (e: Exception) {
@@ -187,37 +246,110 @@ object EngineSetupProvisioner {
         }
     }
 
-    private fun verifyChecksums(root: File, file: File) {
-        for ((relative, expected) in readChecksums(file)) {
+    private fun verifyChecksums(
+        root: File,
+        file: File,
+        cancellation: AtomicBoolean,
+        onProgress: (Progress) -> Unit
+    ) {
+        val entries = readChecksums(file)
+        val totalBytes = entries.sumOf { safeChild(root, it.first).length() }
+        var completedBytes = 0L
+        for ((index, item) in entries.withIndex()) {
+            checkCancelled(cancellation)
+            val (relative, expected) = item
             val target = safeChild(root, relative)
-            if (!target.isFile || Files.isSymbolicLink(target.toPath()) || sha256(target) != expected) {
+            if (!target.isFile || Files.isSymbolicLink(target.toPath()) ||
+                sha256(target, cancellation) != expected) {
                 throw SetupException("Checksum template prefix tidak cocok: $relative")
             }
+            completedBytes += target.length()
+            onProgress(Progress("Memverifikasi prefix Wine", index + 1, entries.size, completedBytes, totalBytes))
         }
     }
 
     private fun readChecksums(file: File): List<Pair<String, String>> {
         if (!file.isFile) throw SetupException("File checksum tidak ditemukan.")
-        return file.readLines().filter { it.isNotBlank() }.map { line ->
+        val entries = file.readLines().filter { it.isNotBlank() }.map { line ->
             val match = Regex("^([0-9a-fA-F]{64})\\s+\\*?(.+)$").matchEntire(line.trim())
                 ?: throw SetupException("Format checksum tidak valid.")
             val path = match.groupValues[2]
             validateRelative(path)
             path to match.groupValues[1].lowercase()
         }
+        if (entries.map { it.first }.toSet().size != entries.size) {
+            throw SetupException("Daftar checksum memiliki path duplikat.")
+        }
+        return entries
     }
 
-    private fun sha256(file: File): String {
+    private fun sha256(file: File, cancellation: AtomicBoolean): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
             val buffer = ByteArray(256 * 1024)
             while (true) {
+                checkCancelled(cancellation)
                 val n = input.read(buffer)
                 if (n < 0) break
                 digest.update(buffer, 0, n)
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun isReady(context: Context): Boolean {
+        return try {
+            val imageFs = File(context.filesDir, "engine/imagefs")
+            val runtime = RuntimeProvisioner.installedRuntime(context)
+                ?: throw SetupException("Engine runtime not installed.")
+            if (!imageFs.isDirectory || Files.isSymbolicLink(imageFs.toPath()) ||
+                !File(imageFs, "engine-imagefs-provenance.json").isFile) {
+                throw SetupException("ImageFS not ready.")
+            }
+            for (relative in listOf("usr", "usr/bin", "usr/lib")) {
+                val dir = File(imageFs, relative)
+                if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) {
+                    throw SetupException("ImageFS structure is incomplete.")
+                }
+            }
+
+            val overlayEntries = readChecksums(File(runtime, "imagefs-overlay.sha256"))
+            val box64Ready = overlayEntries.any { (relative, _) ->
+                relative.endsWith("/box64") &&
+                    runCatching { safeChild(imageFs, relative) }.getOrNull()?.let {
+                        it.isFile && it.canExecute() && !Files.isSymbolicLink(it.toPath())
+                    } == true
+            }
+            if (!box64Ready) throw SetupException("Box64 overlay missing.")
+
+            val manifest = JSONObject(File(runtime, "runtime-manifest.json").readText())
+            val components = manifest.optJSONArray("components")
+                ?: throw SetupException("Runtime component list missing.")
+            var protonRelative: String? = null
+            for (i in 0 until components.length()) {
+                val component = components.getJSONObject(i)
+                if (component.optString("category") == "proton") {
+                    protonRelative = component.optString("relative_path")
+                }
+            }
+            val proton = protonRelative?.let { safeChild(runtime, it) }
+                ?: throw SetupException("Proton component missing.")
+            if (!File(proton, "bin/wine").canExecute() ||
+                !File(proton, "bin/wineboot").canExecute()) {
+                throw SetupException("Proton launcher missing.")
+            }
+
+            val prefix = File(imageFs, "home/xuser/.wine")
+            validatePrefix(prefix)
+            val protonLink = safeChild(imageFs, "opt/${proton.name}")
+            if (!Files.isSymbolicLink(protonLink.toPath()) ||
+                Files.readSymbolicLink(protonLink.toPath()).toString() != proton.canonicalPath) {
+                throw SetupException("Proton component link is missing.")
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun validateRelative(value: String) {
@@ -257,6 +389,12 @@ object EngineSetupProvisioner {
         ensureParents(root, directory)
         if (Files.isSymbolicLink(directory.toPath()) || !directory.isDirectory) {
             throw SetupException("Direktori tidak aman: $directory")
+        }
+    }
+
+    private fun checkCancelled(cancellation: AtomicBoolean) {
+        if (cancellation.get() || Thread.currentThread().isInterrupted) {
+            throw SetupException("Persiapan Engine dibatalkan.")
         }
     }
 
