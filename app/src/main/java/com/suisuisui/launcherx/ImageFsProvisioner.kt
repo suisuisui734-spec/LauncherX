@@ -222,7 +222,7 @@ object ImageFsProvisioner {
             while (entry != null) {
                 checkCancelled(cancellation)
                 budget.entries++
-                if (budget.entries > MAX_MEMBERS * 2) throw InstallException("ImageFS contains too many entries.")
+                if (seen.size > MAX_MEMBERS) throw InstallException("Archive contains too many entries.")
                 val name = canonical(entry.name)
                 if (!seen.add(name)) throw InstallException("Duplicate archive path: $name")
                 val isDir = entry.isDirectory
@@ -292,8 +292,9 @@ object ImageFsProvisioner {
     }
 
     private fun canonical(raw: String): String {
-        if (raw.isEmpty() || raw.startsWith("/") || raw.contains('\\')) throw InstallException("Unsafe archive path.")
-        val parts = raw.split('/')
+        val normalized = if (raw.endsWith("/")) raw.dropLast(1) else raw
+        if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains('\\')) throw InstallException("Unsafe archive path.")
+        val parts = normalized.split('/')
         if (parts.any { it.isEmpty() || it == "." || it == ".." }) throw InstallException("Non-canonical or traversing archive path.")
         return parts.joinToString("/")
     }
