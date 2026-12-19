@@ -57,7 +57,7 @@ def slim(path, use_zstd):
         # Never prune through a symlinked ancestor; Android's post-extract pruner
         # also refuses such paths rather than following them.
         ancestors = name.split("/")[:-1]
-        blocked = any("/".join(ancestors[:i]) in symlink_roots for i in range(1, len(ancestors)+1))
+        blocked = name in symlink_roots or any("/".join(ancestors[:i]) in symlink_roots for i in range(1, len(ancestors)+1))
         if not blocked:
             candidates.add(name)
 
