@@ -22,6 +22,7 @@ Android host foundation (not game-ready yet):
 - Three-page launcher UI: Games library, Runtime Manager, and Settings. The library imports `.exe` references through Android's Storage Access Framework; removing an entry does not delete the original game file.
 - One-tap Install/Repair flow provisions the bundled Engine Runtime, ImageFS, Box64 overlay, and Wine prefix with progress and cancellation.
 - Play actions are visible for every library entry, but they report the remaining host-bridge requirements instead of claiming to launch a game. X11 display, touch/controller input, and Android audio bridges are still not implemented.
+- Graphics diagnostics now create a real Android EGL/OpenGL ES context and report the host renderer/vendor, plus Vulkan feature levels advertised by Android. This is host capability information only; it does not prove Vulkan works inside the guest or enable DXVK/VKD3D.
 
 Not implemented or device-validated yet: Android display server lifecycle, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. The combined on-device installation and Wine prefix migration still require physical-device validation. ImageFS slimming is conservative and has not yet been validated against a real game workload. Actual size reduction is measured on-device during installation and stored in `engine-imagefs-provenance.json`. A successful APK build does not prove the bundled archives install correctly on a physical Android device.
 
