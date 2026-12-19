@@ -15,7 +15,7 @@ def canonical(name):
     # accepting absolute paths, parent traversal, empty interior components,
     # or backslash-based path tricks.
     value = name
-    if not value or value.startswith("/") or "\\\\" in value:
+    if not value or value.startswith("/") or chr(92) in value:
         raise RuntimeError(f"Unsafe tar path: {name!r}")
     while value.startswith("./"):
         value = value[2:]
