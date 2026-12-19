@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private var installProgress: ProgressBar? = null
     private var installButton: TextView? = null
     private var displayStatus: TextView? = null
+    private var graphicsStatus: TextView? = null
 
     private val chooseGameFile = 4101
     private val chooseGameFolder = 4102
@@ -373,9 +374,16 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(5))
         })
         graphicsCard.addView(text(
-            "LauncherX menggunakan driver vendor Android. DXVK/VKD3D hanya boleh aktif setelah host Vulkan diuji. Graphics bridge belum terintegrasi.",
+            "Renderer host diperiksa lewat EGL/OpenGL ES. Status Vulkan di sini hanya kapabilitas yang diumumkan Android, bukan bukti bahwa DXVK/VKD3D dapat berjalan di guest.",
             12, MUTED, false
         ))
+        graphicsStatus = text("Belum diperiksa", 12, MUTED, false).apply {
+            setPadding(0, dp(10), 0, dp(7))
+        }
+        graphicsCard.addView(graphicsStatus)
+        graphicsCard.addView(actionButton("Diagnosa GPU / Vulkan", false) {
+            checkGraphicsCapabilities()
+        }, margin(8))
         pageContent.addView(graphicsCard, margin(0, 0, 0, 12))
 
         val diagnosticsCard = card()
@@ -519,6 +527,16 @@ class MainActivity : Activity() {
                 }
             }
         }, "LauncherX-X11-Probe").start()
+    }
+
+    private fun checkGraphicsCapabilities() {
+        graphicsStatus?.text = "Memeriksa EGL dan fitur grafis Android…"
+        Thread({
+            val result = GraphicsCapabilityProbe.inspect(this)
+            runOnUiThread {
+                graphicsStatus?.text = result.toDisplayText()
+            }
+        }, "LauncherX-Graphics-Probe").start()
     }
 
     private fun runtimeStateLabel(): String =
