@@ -132,8 +132,8 @@ internal class GameFolderImporter(private val context: Context) {
                 val sourceUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, node.documentId)
                 val input = context.contentResolver.openInputStream(sourceUri)
                     ?: throw IOException("Tidak dapat membuka file: " + node.relativePath)
-                FileOutputStream(target).use { output ->
-                    input.use { stream ->
+                input.use { stream ->
+                    FileOutputStream(target).use { output ->
                         val buffer = ByteArray(COPY_BUFFER_SIZE)
                         while (true) {
                             checkCancelled(cancellation)
@@ -158,7 +158,7 @@ internal class GameFolderImporter(private val context: Context) {
                         output.fd.sync()
                     }
                 }
-                target.setReadable(true, false)
+                target.setReadable(true, true)
                 target.setWritable(true, true)
                 completedFiles++
                 onProgress(
