@@ -21,7 +21,10 @@ class MainActivity : Activity() {
     private val chooseGameFolder = 4101
     private lateinit var runtimeStatus: TextView
     private lateinit var installButton: Button
+    private lateinit var engineStatus: TextView
+    private lateinit var engineInstallButton: Button
     private var installCancellation: AtomicBoolean? = null
+    private var runtimeInstallCancellation: AtomicBoolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,8 +50,27 @@ class MainActivity : Activity() {
         })
         page.addView(label("ARM64 runtime host • Mali-first device policy", 14, Color.rgb(166, 178, 202), false))
 
+        val engineCard = card()
+        engineCard.addView(label("ENGINE RUNTIME", 11, Color.rgb(125, 160, 255), true))
+        engineStatus = label(engineRuntimeStateLabel(), 20, Color.WHITE, true).apply {
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        engineCard.addView(engineStatus)
+        engineCard.addView(label(
+            "Paket Engine ARM64 + Box64 + Proton diunduh terpisah dari GitHub Release dan diverifikasi dengan SHA-256 sebelum dipasang.",
+            13, Color.rgb(183, 192, 211), false
+        ))
+        engineInstallButton = Button(this).apply {
+            text = if (RuntimeProvisioner.installedRuntime(this@MainActivity) != null) "Engine Runtime sudah terpasang" else "Pasang Engine Runtime (~78 MiB)"
+            isAllCaps = false
+            isEnabled = RuntimeProvisioner.installedRuntime(this@MainActivity) == null
+            setOnClickListener { startRuntimeInstall() }
+        }
+        engineCard.addView(engineInstallButton, marginParams(12))
+        page.addView(engineCard, marginParams(24))
+
         val runtimeCard = card()
-        runtimeCard.addView(label("ENGINE RUNTIME", 11, Color.rgb(125, 160, 255), true))
+        runtimeCard.addView(label("BIONIC IMAGEFS", 11, Color.rgb(125, 160, 255), true))
         runtimeStatus = label(runtimeStateLabel(), 21, Color.WHITE, true).apply {
             setPadding(0, dp(8), 0, dp(4))
         }
@@ -141,6 +163,51 @@ class MainActivity : Activity() {
 
     private fun runtimeStateLabel(): String =
         if (imageFsReady()) "ImageFS terpasang dan terdeteksi" else "ImageFS belum terpasang / perlu dipulihkan"
+
+    private fun engineRuntimeStateLabel(): String =
+        RuntimeProvisioner.installedRuntime(this)?.let { "Engine Runtime 0.4.0 terpasang" }
+            ?: "Engine Runtime belum dipasang"
+
+    private fun startRuntimeInstall() {
+        val active = runtimeInstallCancellation
+        if (active != null) {
+            active.set(true)
+            engineStatus.text = "Membatalkan pemasangan Engine Runtime…"
+            engineInstallButton.isEnabled = false
+            return
+        }
+        val cancellation = AtomicBoolean(false)
+        runtimeInstallCancellation = cancellation
+        engineInstallButton.text = "Batalkan pemasangan"
+        engineInstallButton.isEnabled = true
+        engineStatus.text = "Menghubungi GitHub Release…"
+        Thread({
+            try {
+                val result = RuntimeProvisioner.install(this, cancellation = cancellation) { progress ->
+                    runOnUiThread {
+                        val percent = progress.percent?.let { " • $it%" } ?: ""
+                        val bytes = if (progress.bytesReceived > 0) {
+                            " • ${progress.bytesReceived / (1024 * 1024)} MiB"
+                        } else ""
+                        engineStatus.text = "${progress.phase}$percent$bytes"
+                    }
+                }
+                runOnUiThread {
+                    engineStatus.text = "Engine Runtime ${result.version} terpasang dan checksum valid"
+                    engineInstallButton.text = "Engine Runtime sudah terpasang"
+                    engineInstallButton.isEnabled = false
+                    runtimeInstallCancellation = null
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    engineStatus.text = error.message ?: "Pemasangan Engine Runtime gagal"
+                    engineInstallButton.text = "Coba pasang lagi"
+                    engineInstallButton.isEnabled = true
+                    runtimeInstallCancellation = null
+                }
+            }
+        }, "LauncherX-Engine-Runtime").start()
+    }
 
     private fun startImageFsInstall() {
         val active = installCancellation
