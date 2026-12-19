@@ -153,7 +153,7 @@ object EngineSetupProvisioner {
                         val valid = (name == "dosdevices/c:" && linkTarget == "../drive_c") ||
                             (name == "dosdevices/z:" && linkTarget == "/")
                         if (!valid) throw SetupException("Symlink prefix tidak diizinkan: $name")
-                        Files.createSymbolicLink(out, Path.of(linkTarget))
+                        Files.createSymbolicLink(out, java.nio.file.Paths.get(linkTarget))
                     } else {
                         Files.copy(file, out)
                         copyMode(file.toFile(), out.toFile())
