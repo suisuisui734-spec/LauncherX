@@ -10,12 +10,16 @@ LauncherX is not a Winlator fork or re-skin. It owns Android lifecycle, storage 
 
 ## Current milestone
 
-Android shell foundation (not game-ready yet):
+Android host foundation (not game-ready yet):
 - Native Android application module and CI debug-APK build.
 - SAF folder picker with persisted access permission for the selected game directory.
-- Explicit runtime-not-installed state; game launch remains disabled until runtime and required host services are integrated.
+- Android-native ImageFS provisioner for the pinned Bionic base and extras archives.
+- In-process XZ and Zstandard decompression; no shell, Python, Termux, or root dependency.
+- HTTPS host/redirect allow-list, download-size limits, SHA-256 provenance, bounded extraction, path/link checks, cancellation, staging, and atomic activation.
+- ImageFS install progress and cancel controls in the launcher UI.
+- Game launch remains disabled until runtime overlay, prefix, display/input/audio bridges, and diagnostics are integrated.
 
-Not implemented yet: runtime archive installation, Android-native ImageFS provisioning, Wine prefix setup, display server, touch/controller input bridge, audio bridge, Vulkan probing, or Windows game launch. No placeholder launch command is presented as working.
+Not implemented or device-validated yet: runtime archive installation, Engine ImageFS doctor integration, Wine prefix setup, display server, touch/controller input bridge, audio bridge, Vulkan probing, and Windows game launch. A successful APK build does not prove the ImageFS archives install correctly on a physical Android device.
 
 ## Build
 
@@ -30,3 +34,12 @@ The Android host must consume a versioned Engine runtime archive and verify its 
 ## Device target
 
 Initial target: ARM64 Android, MediaTek/Helio class devices with ARM Mali GPUs. GPU model detection alone must never be treated as proof that Vulkan/DXVK works. Turnip must not be forced on Mali.
+
+
+## ImageFS installer dependencies
+
+- Apache Commons Compress 1.27.1 — Apache-2.0
+- XZ for Java 1.10 — public domain
+- zstd-jni 1.5.6-9 — BSD-2-Clause (bundled Zstandard code is BSD-3-Clause)
+
+The upstream ImageFS endpoints do not publish independent SHA-256 checksums. LauncherX records locally computed hashes for later corruption detection and explicitly does not treat them as publisher authentication.
