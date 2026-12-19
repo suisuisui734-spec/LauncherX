@@ -5,7 +5,7 @@ plugins {
 
 android {
     androidResources {
-        noCompress += listOf("txz", "tzst")
+        noCompress += listOf("txz", "tzst", "zst")
     }
 
     sourceSets {
