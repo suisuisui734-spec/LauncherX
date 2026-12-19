@@ -587,10 +587,29 @@ class MainActivity : Activity() {
             return
         }
 
+        val launchPlan = try {
+            EngineSessionManager.prepare(
+                this,
+                game.gameRoot ?: throw EngineSessionManager.SessionException("Folder game lokal tidak tercatat."),
+                game.executablePath ?: throw EngineSessionManager.SessionException("Executable game tidak tercatat.")
+            )
+        } catch (error: Exception) {
+            AlertDialog.Builder(this)
+                .setTitle("Persiapan sesi Engine gagal")
+                .setMessage(error.message ?: "Path runtime atau executable tidak valid.")
+                .setPositiveButton("Mengerti", null)
+                .show()
+            return
+        }
+
         AlertDialog.Builder(this)
-            .setTitle("Display bridge belum tersedia")
+            .setTitle("Sesi Engine sudah dipetakan")
             .setMessage(
-                "Salinan lokal " + game.name + " sudah tersedia. LauncherX belum memiliki display server dan native renderer 3D tertanam, bridge input Android, audio, serta handoff path executable ke sesi Engine. Play tetap dikunci sampai semuanya terintegrasi."
+                "Path Box64, Proton, prefix Wine, dan executable " + game.name +
+                    " berhasil divalidasi. Folder game akan dipetakan ke drive G: saat sesi dimulai. " +
+                    "Namun display server/renderer Android, bridge input, dan audio belum tersedia. " +
+                    "Engine belum dijalankan; Play tetap dikunci.\n\nExecutable: " +
+                    launchPlan.gameExecutable.name
             )
             .setPositiveButton("Mengerti", null)
             .show()
