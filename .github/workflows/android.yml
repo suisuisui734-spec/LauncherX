@@ -60,6 +60,12 @@ jobs:
       - name: Download ImageFS payload for APK bundle
         run: python3 scripts/fetch_bundled_imagefs.py
 
+      - name: Prepare archive slimming tool
+        run: python3 -m pip install --disable-pip-version-check --no-input zstandard==0.25.0
+
+      - name: Slim build-only ImageFS payload
+        run: python3 scripts/slim_bundled_imagefs.py
+
       - name: Build debug APK
         run: gradle --no-daemon --stacktrace assembleDebug
 
