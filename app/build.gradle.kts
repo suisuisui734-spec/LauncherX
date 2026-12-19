@@ -4,6 +4,14 @@ plugins {
 }
 
 android {
+    androidResources {
+        noCompress += listOf("txz", "tzst")
+    }
+
+    sourceSets {
+        getByName("main").assets.srcDir("src/main/assets")
+    }
+
     namespace = "com.suisuisui.launcherx"
     compileSdk = 35
 
