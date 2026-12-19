@@ -192,8 +192,8 @@ class MainActivity : Activity() {
     private fun engineSetupReady(): Boolean {
         val imageFs = File(filesDir, "engine/imagefs")
         val prefix = File(imageFs, "home/xuser/.wine")
-        val overlayMarker = File(imageFs, "usr/bin/engine")
-        return prefix.isDirectory && File(prefix, "system.reg").isFile && overlayMarker.isFile
+        val box64 = File(imageFs, "usr/bin/box64").isFile || File(imageFs, "usr/local/bin/box64").isFile
+        return prefix.isDirectory && File(prefix, "system.reg").isFile && box64
     }
 
     private fun engineSetupStateLabel(): String =
