@@ -49,6 +49,7 @@ object ImageFsProvisioner {
 
     class InstallException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+    @Synchronized
     fun install(
         context: Context,
         destination: File = File(context.filesDir, "engine/imagefs"),
@@ -63,6 +64,7 @@ object ImageFsProvisioner {
         }
 
         val cache = File(context.cacheDir, "imagefs-downloads").apply { mkdirs() }
+        cleanupStale(parent, cache)
         val base = File(cache, "base-${UUID.randomUUID()}.txz")
         val extras = File(cache, "extras-${UUID.randomUUID()}.tzst")
         val staging = File(parent, ".imagefs-stage-${UUID.randomUUID()}")
@@ -118,6 +120,16 @@ object ImageFsProvisioner {
             extras.delete()
             if (!activated) staging.deleteRecursively()
         }
+    }
+
+
+    private fun cleanupStale(parent: File, cache: File) {
+        parent.listFiles()?.filter { it.name.startsWith(".imagefs-stage-") }?.forEach {
+            if (it.isDirectory && !Files.isSymbolicLink(it.toPath())) it.deleteRecursively()
+        }
+        cache.listFiles()?.filter {
+            it.name.startsWith("base-") || it.name.startsWith("extras-")
+        }?.forEach { if (it.isFile && !Files.isSymbolicLink(it.toPath())) it.delete() }
     }
 
     private data class DownloadInfo(val size: Long, val sha256: String, val finalUrl: String)
