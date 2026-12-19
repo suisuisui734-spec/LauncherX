@@ -86,6 +86,9 @@ jobs:
           print(f"Total runtime payload in APK: {(imagefs_bytes + runtime_bytes):,} bytes")
           PY
 
+      - name: Run Android JVM unit tests
+        run: gradle --no-daemon --stacktrace testDebugUnitTest
+
       - name: Build debug APK
         run: gradle --no-daemon --stacktrace assembleDebug
 
