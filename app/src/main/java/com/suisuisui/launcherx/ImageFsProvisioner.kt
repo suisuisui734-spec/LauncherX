@@ -1,0 +1,340 @@
+package com.suisuisui.launcherx
+
+import android.content.Context
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
+import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Android-native ImageFS provisioner. No shell, Python, Termux, or root is used.
+ * Upstream does not publish independent SHA-256 checksums; local digests are
+ * recorded for later corruption detection, not publisher authentication.
+ */
+object ImageFsProvisioner {
+    private const val BASE_URL = "https://downloads.gamenative.app/imagefs_bionic.txz"
+    private const val EXTRAS_URL = "https://downloads.gamenative.app/container_files/extras.tzst"
+    private const val MAX_ARCHIVE = 8L * 1024 * 1024 * 1024
+    private const val MAX_EXPANDED = 24L * 1024 * 1024 * 1024
+    private const val MAX_MEMBERS = 500_000
+    private const val BUFFER = 1024 * 1024
+    private val allowedHosts = setOf(
+        "downloads.gamenative.app",
+        "pub-9fcd5294bd0d4b85a9d73615bf98f3b5.r2.dev"
+    )
+
+    data class Progress(
+        val phase: String,
+        val bytesReceived: Long = 0,
+        val totalBytes: Long? = null,
+        val percent: Int? = null,
+        val entriesExtracted: Int = 0,
+        val bytesExpanded: Long = 0
+    )
+
+    data class Result(val imageFs: File, val provenance: JSONObject)
+
+    class InstallException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+    fun install(
+        context: Context,
+        destination: File = File(context.filesDir, "engine/imagefs"),
+        cancellation: AtomicBoolean = AtomicBoolean(false),
+        onProgress: (Progress) -> Unit = {}
+    ): Result {
+        val parent = destination.absoluteFile.parentFile
+            ?: throw InstallException("Invalid ImageFS destination.")
+        parent.mkdirs()
+        if (destination.exists() || Files.isSymbolicLink(destination.toPath())) {
+            throw InstallException("ImageFS already exists; refusing to overwrite it.")
+        }
+
+        val cache = File(context.cacheDir, "imagefs-downloads").apply { mkdirs() }
+        val base = File(cache, "base-${UUID.randomUUID()}.txz")
+        val extras = File(cache, "extras-${UUID.randomUUID()}.tzst")
+        val staging = File(parent, ".imagefs-stage-${UUID.randomUUID()}")
+        var activated = false
+        try {
+            val baseInfo = download(BASE_URL, base, "download-base", cancellation, onProgress)
+            val extrasInfo = download(EXTRAS_URL, extras, "download-extras", cancellation, onProgress)
+            checkCancelled(cancellation)
+            if (!staging.mkdir()) throw InstallException("Cannot create ImageFS staging directory.")
+
+            val budget = ExpansionBudget()
+            extract(base, staging, false, "extract-base", budget, cancellation, onProgress)
+            extract(extras, staging, true, "extract-extras", budget, cancellation, onProgress)
+            onProgress(Progress("validate", entriesExtracted = budget.entries, bytesExpanded = budget.bytes))
+            checkCancelled(cancellation)
+            validateSkeleton(staging)
+
+            val provenance = JSONObject()
+                .put("schema", 1)
+                .put("created_at", Instant.now().toString())
+                .put("base_archive", JSONObject()
+                    .put("name", "imagefs_bionic.txz")
+                    .put("size_bytes", baseInfo.size)
+                    .put("sha256", baseInfo.sha256)
+                    .put("source_url", baseInfo.finalUrl))
+                .put("extras_archive", JSONObject()
+                    .put("name", "extras.tzst")
+                    .put("size_bytes", extrasInfo.size)
+                    .put("sha256", extrasInfo.sha256)
+                    .put("source_url", extrasInfo.finalUrl))
+                .put("integrity_mode", "https-tls-only-upstream-no-published-sha256")
+                .put("upstream_sha256_published", false)
+                .put("redirect_tzst_included", false)
+                .put("note", "TLS authenticated the upstream download. Local SHA-256 values detect later corruption; they are not independent publisher authentication.")
+            File(staging, "engine-imagefs-provenance.json").writeText(provenance.toString(2) + "\n")
+            checkCancelled(cancellation)
+            if (destination.exists()) throw InstallException("Destination appeared during installation.")
+            onProgress(Progress("activate", entriesExtracted = budget.entries, bytesExpanded = budget.bytes))
+            try {
+                Files.move(staging.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (e: Exception) {
+                throw InstallException("Atomic ImageFS activation failed; staging was not activated.", e)
+            }
+            activated = true
+            onProgress(Progress("complete", entriesExtracted = budget.entries, bytesExpanded = budget.bytes))
+            return Result(destination.canonicalFile, provenance)
+        } catch (e: InstallException) {
+            throw e
+        } catch (e: Exception) {
+            throw InstallException(e.message ?: "ImageFS installation failed.", e)
+        } finally {
+            base.delete()
+            extras.delete()
+            if (!activated) staging.deleteRecursively()
+        }
+    }
+
+    private data class DownloadInfo(val size: Long, val sha256: String, val finalUrl: String)
+
+    private fun download(
+        source: String,
+        target: File,
+        phase: String,
+        cancellation: AtomicBoolean,
+        onProgress: (Progress) -> Unit
+    ): DownloadInfo {
+        var current = source
+        var connection: HttpURLConnection? = null
+        try {
+            repeat(11) { hop ->
+                validateUrl(current)
+                connection = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 90_000
+                    setRequestProperty("User-Agent", "LauncherX-ImageFS-Provisioner/1.0")
+                    connect()
+                }
+                val code = connection!!.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val location = connection!!.getHeaderField("Location")
+                        ?: throw InstallException("Download redirect has no Location.")
+                    val next = URL(URL(current), location).toString()
+                    connection!!.disconnect()
+                    connection = null
+                    if (hop == 10) throw InstallException("Too many download redirects.")
+                    validateUrl(next)
+                    current = next
+                } else {
+                    if (code !in 200..299) throw InstallException("Download failed: HTTP $code.")
+                    val length = connection!!.contentLengthLong.takeIf { it > 0 }
+                    if (length != null && length > MAX_ARCHIVE) throw InstallException("Archive exceeds 8 GiB limit.")
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var received = 0L
+                    BufferedInputStream(connection!!.inputStream, BUFFER).use { input ->
+                        BufferedOutputStream(FileOutputStream(target, false), BUFFER).use { output ->
+                            val buffer = ByteArray(BUFFER)
+                            while (true) {
+                                checkCancelled(cancellation)
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                received += count
+                                if (received > MAX_ARCHIVE) throw InstallException("Archive exceeds 8 GiB limit.")
+                                output.write(buffer, 0, count)
+                                digest.update(buffer, 0, count)
+                                onProgress(Progress(
+                                    phase, received, length,
+                                    length?.let { ((received * 100L) / it).coerceIn(0, 100).toInt() }
+                                ))
+                            }
+                        }
+                    }
+                    if (received == 0L || (length != null && received != length)) {
+                        throw InstallException("Archive is empty or truncated.")
+                    }
+                    return DownloadInfo(received, digest.digest().joinToString("") { "%02x".format(it) }, current)
+                }
+            }
+            throw InstallException("Download redirect limit exceeded.")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun validateUrl(value: String) {
+        val url = URL(value)
+        if (url.protocol != "https" || url.host.lowercase() !in allowedHosts || url.userInfo != null) {
+            throw InstallException("Blocked unapproved ImageFS URL.")
+        }
+    }
+
+    private class ExpansionBudget {
+        var bytes = 0L
+        var entries = 0
+    }
+
+    private data class PendingLink(val path: String, val target: String, val hard: Boolean)
+
+    private fun extract(
+        archiveFile: File,
+        root: File,
+        extras: Boolean,
+        phase: String,
+        budget: ExpansionBudget,
+        cancellation: AtomicBoolean,
+        onProgress: (Progress) -> Unit
+    ) {
+        val pendingLinks = mutableListOf<PendingLink>()
+        val seen = HashSet<String>()
+        val kinds = HashMap<String, Boolean>()
+        val raw = BufferedInputStream(archiveFile.inputStream(), BUFFER)
+        val decompressed = if (extras) ZstdCompressorInputStream(raw) else XZCompressorInputStream(raw, true)
+        TarArchiveInputStream(BufferedInputStream(decompressed, BUFFER)).use { tar ->
+            var entry: TarArchiveEntry? = tar.nextTarEntry
+            val buffer = ByteArray(BUFFER)
+            while (entry != null) {
+                checkCancelled(cancellation)
+                budget.entries++
+                if (budget.entries > MAX_MEMBERS * 2) throw InstallException("ImageFS contains too many entries.")
+                val name = canonical(entry.name)
+                if (!seen.add(name)) throw InstallException("Duplicate archive path: $name")
+                val isDir = entry.isDirectory
+                val isFile = entry.isFile
+                val isSym = entry.isSymbolicLink
+                val isHard = entry.isLink
+                if (!(isDir || isFile || isSym || isHard)) throw InstallException("Unsupported special archive entry: $name")
+                kinds[name] = isDir
+                val target = File(root, name)
+                ensureSafeParents(root, target.parentFile)
+                if (extras && (target.exists() || Files.isSymbolicLink(target.toPath()))) {
+                    if (!(isDir && target.isDirectory && !Files.isSymbolicLink(target.toPath()))) {
+                        throw InstallException("Extras archive would overwrite existing path: $name")
+                    }
+                }
+                when {
+                    isDir -> {
+                        if (target.exists() && (!target.isDirectory || Files.isSymbolicLink(target.toPath()))) {
+                            throw InstallException("Directory conflicts with existing path: $name")
+                        }
+                        if (!target.exists() && !target.mkdirs()) throw InstallException("Cannot create directory: $name")
+                    }
+                    isFile -> {
+                        val size = entry.size
+                        if (size < 0 || budget.bytes + size > MAX_EXPANDED) throw InstallException("ImageFS exceeds 24 GiB expanded limit.")
+                        if (target.exists() || Files.isSymbolicLink(target.toPath())) throw InstallException("Duplicate destination: $name")
+                        target.parentFile?.mkdirs()
+                        FileOutputStream(target).use { output ->
+                            var remaining = size
+                            while (remaining > 0) {
+                                checkCancelled(cancellation)
+                                val read = tar.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                                if (read < 0) throw InstallException("Truncated tar member: $name")
+                                output.write(buffer, 0, read)
+                                remaining -= read
+                                budget.bytes += read
+                            }
+                        }
+                        target.setReadable(entry.mode and 0x100 != 0, false)
+                        target.setWritable(entry.mode and 0x80 != 0, true)
+                        target.setExecutable(entry.mode and 0x49 != 0, false)
+                    }
+                    isSym -> pendingLinks += PendingLink(name, entry.linkName, false)
+                    isHard -> pendingLinks += PendingLink(name, canonical(entry.linkName), true)
+                }
+                onProgress(Progress(phase, entriesExtracted = budget.entries, bytesExpanded = budget.bytes))
+                entry = tar.nextTarEntry
+            }
+        }
+        // Links are materialized only after all regular files/directories, so no
+        // archive entry can write through a link created earlier in the stream.
+        for (link in pendingLinks) {
+            checkCancelled(cancellation)
+            val linkFile = File(root, link.path)
+            ensureSafeParents(root, linkFile.parentFile)
+            if (linkFile.exists() || Files.isSymbolicLink(linkFile.toPath())) throw InstallException("Link destination already exists.")
+            if (link.hard) {
+                val source = File(root, link.target)
+                if (!source.isFile || Files.isSymbolicLink(source.toPath())) throw InstallException("Hardlink target is not a regular file.")
+                Files.createLink(linkFile.toPath(), source.toPath())
+            } else {
+                val resolved = linkFile.parentFile.toPath().resolve(link.target).normalize()
+                if (!resolved.startsWith(root.toPath().normalize())) throw InstallException("Symlink escapes ImageFS root.")
+                Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(link.target))
+            }
+        }
+    }
+
+    private fun canonical(raw: String): String {
+        if (raw.isEmpty() || raw.startsWith("/") || raw.contains('\\')) throw InstallException("Unsafe archive path.")
+        val parts = raw.split('/')
+        if (parts.any { it.isEmpty() || it == "." || it == ".." }) throw InstallException("Non-canonical or traversing archive path.")
+        return parts.joinToString("/")
+    }
+
+    private fun ensureSafeParents(root: File, parent: File?) {
+        if (parent == null) throw InstallException("Archive entry has no parent.")
+        val rootPath = root.toPath().normalize()
+        val parentPath = parent.toPath().normalize()
+        if (!parentPath.startsWith(rootPath)) throw InstallException("Archive path escapes staging root.")
+        var cursor = root
+        val relative = rootPath.relativize(parentPath)
+        for (part in relative) {
+            cursor = File(cursor, part.toString())
+            if (Files.isSymbolicLink(cursor.toPath())) throw InstallException("Refusing to traverse a pre-existing symlink.")
+            if (cursor.exists() && !cursor.isDirectory) throw InstallException("Archive parent is not a directory.")
+            if (!cursor.exists() && !cursor.mkdir()) throw InstallException("Cannot create archive parent.")
+        }
+    }
+
+    private fun validateSkeleton(root: File) {
+        for (path in listOf("usr", "usr/bin", "usr/lib")) {
+            val item = File(root, path)
+            if (!item.isDirectory || Files.isSymbolicLink(item.toPath())) {
+                throw InstallException("ImageFS is incomplete: missing real directory $path/.")
+            }
+        }
+        val helpers = listOf(
+            "generate_interfaces_file.exe",
+            "Steamless/Steamless.CLI.exe",
+            "opt/mono-gecko-offline/wine-mono-11.0.0-x86.msi"
+        )
+        helpers.forEach { relative ->
+            val file = File(root, relative)
+            if (file.exists() || Files.isSymbolicLink(file.toPath())) {
+                if (!file.isFile || Files.isSymbolicLink(file.toPath())) throw InstallException("Unsafe extras payload: $relative")
+                file.setExecutable(true, false)
+            }
+        }
+    }
+
+    private fun checkCancelled(cancellation: AtomicBoolean) {
+        if (cancellation.get() || Thread.currentThread().isInterrupted) throw InstallException("ImageFS installation cancelled.")
+    }
+}
