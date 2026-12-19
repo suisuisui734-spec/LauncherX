@@ -51,7 +51,7 @@ internal object EngineSessionManager {
                 Thread.currentThread().interrupt()
                 process.destroyForcibly()
             } finally {
-                removeGameDrive(driveLink, gameRoot)
+                EngineSessionManager.removeGameDrive(driveLink, gameRoot)
             }
         }
     }
